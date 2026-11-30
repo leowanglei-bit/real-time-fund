@@ -736,6 +736,25 @@ body::before {
   flex: 0 0 auto;
 }
 
+/* 嵌入模式：被 iframe 内嵌（stock-dashboard「场外」页）时，品牌与页脚交给外层外壳，
+   只留搜索 / 操作 / 基金列表，避免双重标题栏与重复的页脚文案。
+   打标在 layout.jsx 的首帧内联脚本里（?embed=1 或 window.self!==window.top）。
+
+   只在宽屏隐藏品牌：窄屏的 navbar 靠 .brand 撑起整行（品牌 + 添加 + 操作），
+   整块隐掉会留下一条空白玻璃带且顶栏按钮错位。 */
+@media (min-width: 901px) {
+  html[data-embed='1'] .brand {
+    display: none !important;
+  }
+}
+
+/* 窄屏保留自身品牌行：窄屏 navbar 只有品牌 + 图标（「添加」按钮本就宽 0 不可见，
+   基金靠列表里的「+」入口），整块隐掉会留一条空白玻璃带，比重复一行文字更糟。 */
+
+html[data-embed='1'] .footer {
+  display: none !important;
+}
+
 .navbar-add-fund {
   flex: 0 1 auto;
   width: 100%;
