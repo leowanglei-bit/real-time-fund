@@ -12,11 +12,11 @@ import {
   useState,
   memo
 } from 'react';
-import { isArray, isFunction, isObject, isString, throttle } from 'lodash';
+import { isArray, isFunction, isObject, isString, throttle, debounce } from 'lodash';
 import { AnimatePresence, motion } from 'framer-motion';
 import { useModalStore } from '../stores';
 import { useWindowVirtualizer } from '@tanstack/react-virtual';
-import { flexRender, getCoreRowModel, useReactTable } from '@tanstack/react-table';
+import { flexRender, getCoreRowModel, getPaginationRowModel, useReactTable } from '@tanstack/react-table';
 import { DndContext, KeyboardSensor, PointerSensor, useSensor, useSensors, closestCenter } from '@dnd-kit/core';
 import { restrictToVerticalAxis } from '@dnd-kit/modifiers';
 import { SortableContext, verticalListSortingStrategy, useSortable } from '@dnd-kit/sortable';
@@ -27,6 +27,16 @@ import PcTableSettingModal from './PcTableSettingModal';
 import FundCard from './FundCard';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip';
+import { Input } from '@/components/ui/input';
+import {
+  Pagination,
+  PaginationContent,
+  PaginationEllipsis,
+  PaginationItem,
+  PaginationLink,
+  PaginationNext,
+  PaginationPrevious
+} from '@/components/ui/pagination';
 import {
   DragIcon,
   SettingsIcon,
@@ -572,6 +582,24 @@ const PcFundTable = memo(function PcFundTable({
   const fundDeleteBulkConfirm = useModalStore((s) => s.fundDeleteBulkConfirm);
   const blockDialogClose = !!fundDeleteConfirm || !!fundDeleteBulkConfirm;
 
+  const [pagination, setPagination] = useState(() => {
+    let size = 20;
+    try {
+      if (typeof window !== 'undefined') {
+        const stored = storageStore.getItem('fundTablePageSize');
+        if (stored && typeof stored === 'number' && stored > 0) size = stored;
+      }
+    } catch (e) {}
+    return {
+      pageIndex: 0,
+      pageSize: size
+    };
+  });
+
+  useEffect(() => {
+    setPagination((prev) => ({ ...prev, pageIndex: 0 }));
+  }, [currentTab, sortBy, sortOrder]);
+
   const sensors = useSensors(
     useSensor(PointerSensor, {
       activationConstraint: {
@@ -596,6 +624,10 @@ const PcFundTable = memo(function PcFundTable({
   const [showPortalHeader, setShowPortalHeader] = useState(false);
   const [effectiveStickyTop, setEffectiveStickyTop] = useState(stickyTop);
   const [portalHorizontal, setPortalHorizontal] = useState({ left: 0, right: 0 });
+  const topScrollbarRef = useRef(null);
+  const portalTopScrollbarRef = useRef(null);
+  const [showTopScrollbar, setShowTopScrollbar] = useState(false);
+  const [tableScrollWidth, setTableScrollWidth] = useState(0);
   const enableRowAnimation = data.length <= 40;
 
   const autoScrollRafRef = useRef(null);
@@ -905,7 +937,7 @@ const PcFundTable = memo(function PcFundTable({
     });
     return allVisible;
   })();
-  const columnSizing = (() => {
+  const columnSizing = useMemo(() => {
     const s = currentGroupPc?.pcTableColumns;
     if (s && isObject(s)) {
       const out = Object.fromEntries(Object.entries(s).filter(([, v]) => Number.isFinite(v)));
@@ -916,7 +948,7 @@ const PcFundTable = memo(function PcFundTable({
       return out;
     }
     return {};
-  })();
+  }, [currentGroupPc?.pcTableColumns]);
 
   const persistPcGroupConfig = (updates) => {
     if (typeof window === 'undefined') return;
@@ -983,11 +1015,35 @@ const PcFundTable = memo(function PcFundTable({
     const next = isFunction(nextOrUpdater) ? nextOrUpdater(columnVisibility) : nextOrUpdater;
     persistPcGroupConfig({ pcTableColumnVisibility: next });
   };
+
+  const [localColumnSizing, setLocalColumnSizing] = useState(columnSizing);
+
+  useEffect(() => {
+    setLocalColumnSizing(columnSizing);
+  }, [columnSizing]);
+
+  const persistPcGroupConfigRef = useRef(persistPcGroupConfig);
+  persistPcGroupConfigRef.current = persistPcGroupConfig;
+
+  const debouncedPersistColumnSizing = useMemo(
+    () => debounce((sizes) => persistPcGroupConfigRef.current({ pcTableColumns: sizes }), 300),
+    []
+  );
+
+  useEffect(() => {
+    return () => debouncedPersistColumnSizing.cancel();
+  }, [debouncedPersistColumnSizing]);
+
   const setColumnSizing = (nextOrUpdater) => {
-    const next = isFunction(nextOrUpdater) ? nextOrUpdater(columnSizing) : nextOrUpdater;
-    const { actions, ...rest } = next || {};
-    persistPcGroupConfig({ pcTableColumns: rest || {} });
+    setLocalColumnSizing((prev) => {
+      const next = isFunction(nextOrUpdater) ? nextOrUpdater(prev) : nextOrUpdater;
+      const { actions, ...rest } = next || {};
+      const newSizes = rest || {};
+      debouncedPersistColumnSizing(newSizes);
+      return newSizes;
+    });
   };
+
   const [settingModalOpen, setSettingModalOpen] = useState(false);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const handleResetSizing = () => {
@@ -1084,6 +1140,7 @@ const PcFundTable = memo(function PcFundTable({
 
       if (!rect || (rect.width === 0 && rect.height === 0)) {
         setShowPortalHeader((prev) => (prev === false ? prev : false));
+        setShowTopScrollbar((prev) => (prev === false ? prev : false));
         return;
       }
 
@@ -1098,11 +1155,22 @@ const PcFundTable = memo(function PcFundTable({
       setPortalHorizontal((prev) => {
         const next = {
           left: rect.left,
-          right: rect.left
+          right: typeof window !== 'undefined' ? Math.max(0, window.innerWidth - rect.right) : 0
         };
         if (prev.left === next.left && prev.right === next.right) return prev;
         return next;
       });
+
+      const scrollWidth = scrollEl?.scrollWidth || 0;
+      const clientWidth = scrollEl?.clientWidth || 0;
+      const hasOverflow = scrollWidth > clientWidth + 1;
+      const isBottomOut = rect.bottom > window.innerHeight && rect.top < window.innerHeight;
+      const nextTopScrollbarVisible = hasOverflow && isBottomOut;
+
+      setShowTopScrollbar((prev) => (prev === nextTopScrollbarVisible ? prev : nextTopScrollbarVisible));
+      if (hasOverflow && scrollWidth > 0) {
+        setTableScrollWidth((prev) => (prev === scrollWidth ? prev : scrollWidth));
+      }
     };
 
     const throttledVerticalUpdate = throttle(updateVerticalState, 1000 / 60, { leading: true, trailing: true });
@@ -1115,6 +1183,8 @@ const PcFundTable = memo(function PcFundTable({
     if (tableContainerRef.current) {
       ro = new ResizeObserver(() => throttledVerticalUpdate());
       ro.observe(tableContainerRef.current);
+      const scrollEl = tableContainerRef.current.closest('.table-scroll-area');
+      if (scrollEl) ro.observe(scrollEl);
     }
 
     return () => {
@@ -1363,31 +1433,50 @@ const PcFundTable = memo(function PcFundTable({
 
   useEffect(() => {
     const tableEl = tableContainerRef.current;
-    const portalEl = portalHeaderRef.current;
     const scrollEl = tableEl?.closest('.table-scroll-area');
-    if (!scrollEl || !portalEl) return;
+    if (!scrollEl) return;
 
-    const syncScrollToPortal = () => {
-      portalEl.scrollLeft = scrollEl.scrollLeft;
+    const elements = [scrollEl, portalHeaderRef.current, topScrollbarRef.current, portalTopScrollbarRef.current].filter(
+      Boolean
+    );
+
+    if (elements.length <= 1) return;
+
+    const currentScrollLeft = scrollEl.scrollLeft;
+    elements.forEach((el) => {
+      if (el !== scrollEl && Math.abs(el.scrollLeft - currentScrollLeft) > 1) {
+        el.scrollLeft = currentScrollLeft;
+      }
+    });
+
+    let isSyncing = false;
+    const createScrollHandler = (sourceEl) => () => {
+      if (isSyncing) return;
+      isSyncing = true;
+      const val = sourceEl.scrollLeft;
+      elements.forEach((targetEl) => {
+        if (targetEl !== sourceEl && Math.abs(targetEl.scrollLeft - val) > 1) {
+          targetEl.scrollLeft = val;
+        }
+      });
+      isSyncing = false;
     };
 
-    const syncScrollToTable = () => {
-      scrollEl.scrollLeft = portalEl.scrollLeft;
-    };
+    const handlers = elements.map((el) => ({
+      el,
+      handler: createScrollHandler(el)
+    }));
 
-    syncScrollToPortal();
-
-    const handleTableScroll = () => syncScrollToPortal();
-    const handlePortalScroll = () => syncScrollToTable();
-
-    scrollEl.addEventListener('scroll', handleTableScroll, { passive: true });
-    portalEl.addEventListener('scroll', handlePortalScroll, { passive: true });
+    handlers.forEach(({ el, handler }) => {
+      el.addEventListener('scroll', handler, { passive: true });
+    });
 
     return () => {
-      scrollEl.removeEventListener('scroll', handleTableScroll);
-      portalEl.removeEventListener('scroll', handlePortalScroll);
+      handlers.forEach(({ el, handler }) => {
+        el.removeEventListener('scroll', handler);
+      });
     };
-  }, [showPortalHeader]);
+  }, [showPortalHeader, showTopScrollbar, tableScrollWidth]);
 
   const columns = useMemo(
     () => [
@@ -2482,14 +2571,16 @@ const PcFundTable = memo(function PcFundTable({
       });
     },
     state: {
-      columnSizing,
+      columnSizing: localColumnSizing,
       columnOrder,
       columnVisibility,
       columnPinning: {
         left: ['fundName', ...columnOrder.filter((id) => (currentGroupPc?.pcTableColumnPinned || []).includes(id))],
         right: ['actions']
-      }
+      },
+      pagination
     },
+    onPaginationChange: setPagination,
     onColumnOrderChange: (updater) => {
       setColumnOrder(updater);
     },
@@ -2503,6 +2594,8 @@ const PcFundTable = memo(function PcFundTable({
       }
     },
     getCoreRowModel: getCoreRowModel(),
+    getPaginationRowModel: getPaginationRowModel(),
+    autoResetPageIndex: false,
     defaultColumn: {
       cell: (info) => info.getValue() ?? '—'
     }
@@ -2549,7 +2642,7 @@ const PcFundTable = memo(function PcFundTable({
     const isPinned = column.getIsPinned();
     const isNameColumn = column.id === 'fundName' || column.columnDef?.accessorKey === 'fundName';
     const style = {
-      width: `${column.getSize()}px`
+      width: `var(--col-${column.id}, ${column.getSize()}px)`
     };
     if (!isPinned) {
       return {
@@ -2564,9 +2657,9 @@ const PcFundTable = memo(function PcFundTable({
     return {
       ...style,
       position: 'sticky',
-      left: isLeft ? `${column.getStart('left')}px` : undefined,
-      right: isRight ? `${column.getAfter('right')}px` : undefined,
-      zIndex: isHeader ? 9998 : 10,
+      left: isLeft ? `var(--col-${column.id}-start, ${column.getStart('left')}px)` : undefined,
+      right: isRight ? `var(--col-${column.id}-after, ${column.getAfter('right')}px)` : undefined,
+      zIndex: isHeader ? 11 : 10,
       backgroundColor: isHeader ? 'var(--table-pinned-header-bg)' : 'var(--row-bg, var(--bg))',
       boxShadow: 'none',
       textAlign: isNameColumn ? 'left' : 'center',
@@ -2681,11 +2774,30 @@ const PcFundTable = memo(function PcFundTable({
 
   const totalHeaderWidth = headerGroup?.headers?.reduce((acc, h) => acc + h.column.getSize(), 0) ?? 0;
 
+  const tableCssVariables = useMemo(() => {
+    const vars = {};
+    table.getAllLeafColumns().forEach((column) => {
+      vars[`--col-${column.id}`] = `${column.getSize()}px`;
+      vars[`--col-${column.id}-start`] = `${column.getStart('left')}px`;
+      vars[`--col-${column.id}-after`] = `${column.getAfter('right')}px`;
+    });
+    return vars;
+  }, [table.getState().columnSizing, table.getState().columnOrder, table.getState().columnPinning]);
+
   return (
     <EditModeContext.Provider value={{ isEditMode, selectedCodes, toggleSelected }}>
       <>
-        <div className="pc-fund-table" ref={tableContainerRef}>
-          <style>{`
+        <div style={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
+          {showTopScrollbar && !showPortalHeader && (
+            <div className="pc-fund-table-top-scrollbar" ref={topScrollbarRef}>
+              <div className="pc-fund-table-top-scrollbar-inner" style={{ width: `${tableScrollWidth}px` }} />
+            </div>
+          )}
+          <div className="table-pc-wrap">
+            <div className="table-scroll-area">
+              <div className="table-scroll-area-inner">
+                <div className="pc-fund-table" ref={tableContainerRef} style={tableCssVariables}>
+                  <style>{`
         .table-row-scroll {
           --row-bg: var(--bg);
           background-color: var(--row-bg) !important;
@@ -2765,7 +2877,8 @@ const PcFundTable = memo(function PcFundTable({
           transition: opacity 0.2s, background-color 0.2s, box-shadow 0.2s;
         }
 
-        .resizer:hover::after {
+        .resizer:hover::after,
+        .resizer.isResizing::after {
           opacity: 1;
           background: var(--primary);
           box-shadow: 0 0 0 2px rgba(34, 211, 238, 0.2);
@@ -2792,245 +2905,368 @@ const PcFundTable = memo(function PcFundTable({
           width: 100%;
         }
       `}</style>
-          {/* 表头 */}
-          {renderTableHeader(false)}
+                  {/* 表头 */}
+                  {renderTableHeader(false)}
 
-          {/* 表体 */}
-          {enableVirtualization ? (
-            <DndContext
-              sensors={sensors}
-              collisionDetection={closestCenter}
-              onDragStart={handleDragStart}
-              onDragMove={handleDragMove}
-              onDragEnd={handleDragEnd}
-              onDragCancel={handleDragCancel}
-              modifiers={[restrictToVerticalAxis]}
-              dropAnimation={null}
-              autoScroll={false}
-            >
-              <SortableContext items={data.map((item) => item.code)} strategy={verticalListSortingStrategy}>
-                <div
-                  ref={virtualScrollAnchorRef}
-                  className="pc-fund-table-body-virtual"
-                  style={{ position: 'relative', width: '100%' }}
-                >
-                  <div
-                    style={{
-                      height: rowVirtualizer.getTotalSize(),
-                      position: 'relative',
-                      width: '100%'
-                    }}
-                  >
-                    {rowVirtualizer.getVirtualItems().map((virtualRow) => {
-                      const row = tableRows[virtualRow.index];
-                      if (!row) return null;
-                      return (
+                  {/* 表体 */}
+                  {enableVirtualization ? (
+                    <DndContext
+                      sensors={sensors}
+                      collisionDetection={closestCenter}
+                      onDragStart={handleDragStart}
+                      onDragMove={handleDragMove}
+                      onDragEnd={handleDragEnd}
+                      onDragCancel={handleDragCancel}
+                      modifiers={[restrictToVerticalAxis]}
+                      dropAnimation={null}
+                      autoScroll={false}
+                    >
+                      <SortableContext items={data.map((item) => item.code)} strategy={verticalListSortingStrategy}>
                         <div
-                          key={row.original.code || row.id}
-                          data-index={virtualRow.index}
-                          ref={rowVirtualizer.measureElement}
+                          ref={virtualScrollAnchorRef}
+                          className="pc-fund-table-body-virtual"
+                          style={{ position: 'relative', width: '100%' }}
+                        >
+                          <div
+                            style={{
+                              height: rowVirtualizer.getTotalSize(),
+                              position: 'relative',
+                              width: '100%'
+                            }}
+                          >
+                            {rowVirtualizer.getVirtualItems().map((virtualRow) => {
+                              const row = tableRows[virtualRow.index];
+                              if (!row) return null;
+                              return (
+                                <div
+                                  key={row.original.code || row.id}
+                                  data-index={virtualRow.index}
+                                  ref={rowVirtualizer.measureElement}
+                                  style={{
+                                    position: 'absolute',
+                                    top: 0,
+                                    left: 0,
+                                    width: '100%',
+                                    transform: `translateY(${virtualRow.start - rowVirtualizer.options.scrollMargin}px)`,
+                                    zIndex: activeId === row.original.code ? 9999 : 1
+                                  }}
+                                >
+                                  <MemoizedTableRow
+                                    row={row}
+                                    index={virtualRow.index}
+                                    sortBy={sortBy}
+                                    enableAnimation={false}
+                                    getCommonPinningStyles={getCommonPinningStyles}
+                                    isFavorites={favorites?.has?.(row.original.code)}
+                                    isSelected={selectedCodes?.has?.(row.original.code)}
+                                    masked={masked}
+                                    periodReturns={periodReturnsByCode[row.original.code]}
+                                    relatedSector={relatedSectorByCode[row.original.code]}
+                                    sectorQuote={
+                                      relatedSectorByCode[row.original.code]
+                                        ? sectorQuoteByLabel[String(relatedSectorByCode[row.original.code]).trim()]
+                                        : null
+                                    }
+                                    fundExtraData={fundExtraDataByCode[row.original.code]}
+                                    columnOrder={columnOrder}
+                                    columnVisibility={columnVisibility}
+                                    columnSizing={columnSizing}
+                                  />
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </SortableContext>
+                    </DndContext>
+                  ) : (
+                    <DndContext
+                      sensors={sensors}
+                      collisionDetection={closestCenter}
+                      onDragStart={handleDragStart}
+                      onDragMove={handleDragMove}
+                      onDragEnd={handleDragEnd}
+                      onDragCancel={handleDragCancel}
+                      modifiers={[restrictToVerticalAxis]}
+                      dropAnimation={null}
+                      autoScroll={false}
+                    >
+                      <SortableContext items={data.map((item) => item.code)} strategy={verticalListSortingStrategy}>
+                        {enableRowAnimation ? (
+                          <AnimatePresence mode="popLayout">
+                            {tableRows.map((row, index) => (
+                              <MemoizedTableRow
+                                key={row.original.code || row.id}
+                                row={row}
+                                index={index}
+                                sortBy={sortBy}
+                                enableAnimation
+                                getCommonPinningStyles={getCommonPinningStyles}
+                                isFavorites={favorites?.has?.(row.original.code)}
+                                isSelected={selectedCodes?.has?.(row.original.code)}
+                                masked={masked}
+                                periodReturns={periodReturnsByCode[row.original.code]}
+                                relatedSector={relatedSectorByCode[row.original.code]}
+                                sectorQuote={
+                                  relatedSectorByCode[row.original.code]
+                                    ? sectorQuoteByLabel[String(relatedSectorByCode[row.original.code]).trim()]
+                                    : null
+                                }
+                                fundExtraData={fundExtraDataByCode[row.original.code]}
+                                columnOrder={columnOrder}
+                                columnVisibility={columnVisibility}
+                                columnSizing={columnSizing}
+                              />
+                            ))}
+                          </AnimatePresence>
+                        ) : (
+                          <>
+                            {tableRows.map((row, index) => (
+                              <MemoizedTableRow
+                                key={row.original.code || row.id}
+                                row={row}
+                                index={index}
+                                sortBy={sortBy}
+                                enableAnimation={false}
+                                getCommonPinningStyles={getCommonPinningStyles}
+                                isFavorites={favorites?.has?.(row.original.code)}
+                                isSelected={selectedCodes?.has?.(row.original.code)}
+                                masked={masked}
+                                periodReturns={periodReturnsByCode[row.original.code]}
+                                relatedSector={relatedSectorByCode[row.original.code]}
+                                sectorQuote={
+                                  relatedSectorByCode[row.original.code]
+                                    ? sectorQuoteByLabel[String(relatedSectorByCode[row.original.code]).trim()]
+                                    : null
+                                }
+                                fundExtraData={fundExtraDataByCode[row.original.code]}
+                                columnOrder={columnOrder}
+                                columnVisibility={columnVisibility}
+                                columnSizing={columnSizing}
+                              />
+                            ))}
+                          </>
+                        )}
+                      </SortableContext>
+                    </DndContext>
+                  )}
+
+                  {table.getRowModel().rows.length === 0 && (
+                    <div className="table-row empty-row">
+                      <div className="table-cell" style={{ textAlign: 'center' }}>
+                        <span className="muted">暂无数据</span>
+                      </div>
+                    </div>
+                  )}
+                  {resetConfirmOpen && (
+                    <ConfirmModal
+                      title="重置列宽"
+                      message="是否重置表格列宽为默认值？"
+                      icon={<ResetIcon width="20" height="20" className="shrink-0 text-[var(--primary)]" />}
+                      confirmVariant="primary"
+                      onConfirm={handleResetSizing}
+                      onCancel={() => setResetConfirmOpen(false)}
+                      confirmText="重置"
+                    />
+                  )}
+                  {showPortalHeader &&
+                    ReactDOM.createPortal(
+                      <div
+                        style={{
+                          position: 'fixed',
+                          top: effectiveStickyTop,
+                          left: portalHorizontal.left,
+                          right: portalHorizontal.right,
+                          zIndex: 10
+                        }}
+                      >
+                        {showTopScrollbar && (
+                          <div className="pc-fund-table-top-scrollbar" ref={portalTopScrollbarRef}>
+                            <div
+                              className="pc-fund-table-top-scrollbar-inner"
+                              style={{ width: `${tableScrollWidth}px` }}
+                            />
+                          </div>
+                        )}
+                        <div
+                          className="pc-fund-table pc-fund-table-portal-header"
+                          ref={portalHeaderRef}
                           style={{
-                            position: 'absolute',
-                            top: 0,
-                            left: 0,
-                            width: '100%',
-                            transform: `translateY(${virtualRow.start - rowVirtualizer.options.scrollMargin}px)`,
-                            zIndex: activeId === row.original.code ? 9999 : 1
+                            ...tableCssVariables,
+                            overflowX: 'auto',
+                            scrollbarWidth: 'none'
                           }}
                         >
-                          <MemoizedTableRow
-                            row={row}
-                            index={virtualRow.index}
-                            sortBy={sortBy}
-                            enableAnimation={false}
-                            getCommonPinningStyles={getCommonPinningStyles}
-                            isFavorites={favorites?.has?.(row.original.code)}
-                            isSelected={selectedCodes?.has?.(row.original.code)}
-                            masked={masked}
-                            periodReturns={periodReturnsByCode[row.original.code]}
-                            relatedSector={relatedSectorByCode[row.original.code]}
-                            sectorQuote={
-                              relatedSectorByCode[row.original.code]
-                                ? sectorQuoteByLabel[String(relatedSectorByCode[row.original.code]).trim()]
-                                : null
-                            }
-                            fundExtraData={fundExtraDataByCode[row.original.code]}
-                            columnOrder={columnOrder}
-                            columnVisibility={columnVisibility}
-                            columnSizing={columnSizing}
-                          />
+                          <div
+                            className="table-header-row table-header-row-scroll"
+                            style={{ minWidth: totalHeaderWidth, width: 'fit-content' }}
+                          >
+                            {headerGroup?.headers.map((header) => {
+                              const style = getCommonPinningStyles(header.column, true);
+                              const isNameColumn =
+                                header.column.id === 'fundName' || header.column.columnDef?.accessorKey === 'fundName';
+                              const isRightAligned = NON_FROZEN_COLUMN_IDS.includes(header.column.id);
+                              const align = isNameColumn ? '' : isRightAligned ? 'text-right' : 'text-center';
+                              const colId = header.column.id || header.column.columnDef?.accessorKey;
+                              const { sortKey, isSorted, isSortEnabled } = getSortHeaderMeta(colId);
+                              return (
+                                <div
+                                  key={header.id}
+                                  className={`table-header-cell ${align} ${isSortEnabled ? 'sortable' : ''}`}
+                                  style={{
+                                    ...style,
+                                    cursor: isSortEnabled ? 'pointer' : 'default',
+                                    userSelect: isSortEnabled ? 'none' : 'auto'
+                                  }}
+                                  onClick={() => {
+                                    if (isSortEnabled && onSortChange) {
+                                      onSortChange(sortKey);
+                                    }
+                                  }}
+                                >
+                                  <div
+                                    style={{
+                                      paddingRight: isRightAligned ? '20px' : '0',
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      gap: 4
+                                    }}
+                                  >
+                                    {header.isPlaceholder
+                                      ? null
+                                      : flexRender(header.column.columnDef.header, header.getContext())}
+                                    {isSortEnabled && (
+                                      <span
+                                        style={{
+                                          display: 'inline-flex',
+                                          flexDirection: 'column',
+                                          lineHeight: 1,
+                                          fontSize: '8px',
+                                          opacity: isSorted ? 1 : 0.3
+                                        }}
+                                      >
+                                        <span style={{ opacity: isSorted && sortOrder === 'asc' ? 1 : 0.3 }}>▲</span>
+                                        <span style={{ opacity: isSorted && sortOrder === 'desc' ? 1 : 0.3 }}>▼</span>
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
                         </div>
-                      );
-                    })}
-                  </div>
+                      </div>,
+                      document.body
+                    )}
                 </div>
-              </SortableContext>
-            </DndContext>
-          ) : (
-            <DndContext
-              sensors={sensors}
-              collisionDetection={closestCenter}
-              onDragStart={handleDragStart}
-              onDragMove={handleDragMove}
-              onDragEnd={handleDragEnd}
-              onDragCancel={handleDragCancel}
-              modifiers={[restrictToVerticalAxis]}
-              dropAnimation={null}
-              autoScroll={false}
-            >
-              <SortableContext items={data.map((item) => item.code)} strategy={verticalListSortingStrategy}>
-                {enableRowAnimation ? (
-                  <AnimatePresence mode="popLayout">
-                    {tableRows.map((row, index) => (
-                      <MemoizedTableRow
-                        key={row.original.code || row.id}
-                        row={row}
-                        index={index}
-                        sortBy={sortBy}
-                        enableAnimation
-                        getCommonPinningStyles={getCommonPinningStyles}
-                        isFavorites={favorites?.has?.(row.original.code)}
-                        isSelected={selectedCodes?.has?.(row.original.code)}
-                        masked={masked}
-                        periodReturns={periodReturnsByCode[row.original.code]}
-                        relatedSector={relatedSectorByCode[row.original.code]}
-                        sectorQuote={
-                          relatedSectorByCode[row.original.code]
-                            ? sectorQuoteByLabel[String(relatedSectorByCode[row.original.code]).trim()]
-                            : null
-                        }
-                        fundExtraData={fundExtraDataByCode[row.original.code]}
-                        columnOrder={columnOrder}
-                        columnVisibility={columnVisibility}
-                        columnSizing={columnSizing}
-                      />
-                    ))}
-                  </AnimatePresence>
-                ) : (
-                  <>
-                    {tableRows.map((row, index) => (
-                      <MemoizedTableRow
-                        key={row.original.code || row.id}
-                        row={row}
-                        index={index}
-                        sortBy={sortBy}
-                        enableAnimation={false}
-                        getCommonPinningStyles={getCommonPinningStyles}
-                        isFavorites={favorites?.has?.(row.original.code)}
-                        isSelected={selectedCodes?.has?.(row.original.code)}
-                        masked={masked}
-                        periodReturns={periodReturnsByCode[row.original.code]}
-                        relatedSector={relatedSectorByCode[row.original.code]}
-                        sectorQuote={
-                          relatedSectorByCode[row.original.code]
-                            ? sectorQuoteByLabel[String(relatedSectorByCode[row.original.code]).trim()]
-                            : null
-                        }
-                        fundExtraData={fundExtraDataByCode[row.original.code]}
-                        columnOrder={columnOrder}
-                        columnVisibility={columnVisibility}
-                        columnSizing={columnSizing}
-                      />
-                    ))}
-                  </>
-                )}
-              </SortableContext>
-            </DndContext>
-          )}
+              </div>
+            </div>
+          </div>
 
-          {table.getRowModel().rows.length === 0 && (
-            <div className="table-row empty-row">
-              <div className="table-cell" style={{ textAlign: 'center' }}>
-                <span className="muted">暂无数据</span>
+          {true && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: '12px 16px',
+                borderTop: '1px solid var(--border)'
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+                <span className="muted" style={{ fontSize: '13px' }}>
+                  每页
+                </span>
+                <Input
+                  key={table.getState().pagination.pageSize}
+                  defaultValue={table.getState().pagination.pageSize}
+                  type="number"
+                  min={1}
+                  className="w-[60px] h-8 text-[16PX] text-center px-2"
+                  onBlur={(e) => {
+                    let val = parseInt(e.target.value, 10);
+                    if (isNaN(val) || val < 1) val = 20;
+                    e.target.value = val;
+                    if (val !== table.getState().pagination.pageSize) {
+                      table.setPageSize(val);
+                      if (typeof window !== 'undefined') {
+                        storageStore.setItem('fundTablePageSize', val);
+                        window.scrollTo({ top: 0, behavior: 'smooth' });
+                      }
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.currentTarget.blur();
+                    }
+                  }}
+                />
+                <span className="muted" style={{ fontSize: '13px' }}>
+                  条
+                </span>
+              </div>
+              <div style={{ flex: 1, display: 'flex', justifyContent: 'flex-end' }}>
+                <Pagination className="mx-0 w-auto">
+                  <PaginationContent>
+                    <PaginationItem>
+                      <PaginationPrevious
+                        href="#"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          if (table.getCanPreviousPage()) {
+                            table.previousPage();
+                            if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
+                          }
+                        }}
+                        className={!table.getCanPreviousPage() ? 'opacity-50 pointer-events-none' : ''}
+                      />
+                    </PaginationItem>
+                    {Array.from({ length: table.getPageCount() }, (_, i) => {
+                      const pageIndex = table.getState().pagination.pageIndex;
+                      if (i === 0 || i === table.getPageCount() - 1 || (i >= pageIndex - 1 && i <= pageIndex + 1)) {
+                        return (
+                          <PaginationItem key={i}>
+                            <PaginationLink
+                              href="#"
+                              isActive={pageIndex === i}
+                              onClick={(e) => {
+                                e.preventDefault();
+                                table.setPageIndex(i);
+                                if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
+                              }}
+                            >
+                              {i + 1}
+                            </PaginationLink>
+                          </PaginationItem>
+                        );
+                      }
+                      if (i === pageIndex - 2 || i === pageIndex + 2) {
+                        return (
+                          <PaginationItem key={i}>
+                            <PaginationEllipsis />
+                          </PaginationItem>
+                        );
+                      }
+                      return null;
+                    })}
+                    <PaginationItem>
+                      <PaginationNext
+                        href="#"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          if (table.getCanNextPage()) {
+                            table.nextPage();
+                            if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
+                          }
+                        }}
+                        className={!table.getCanNextPage() ? 'opacity-50 pointer-events-none' : ''}
+                      />
+                    </PaginationItem>
+                  </PaginationContent>
+                </Pagination>
               </div>
             </div>
           )}
-          {resetConfirmOpen && (
-            <ConfirmModal
-              title="重置列宽"
-              message="是否重置表格列宽为默认值？"
-              icon={<ResetIcon width="20" height="20" className="shrink-0 text-[var(--primary)]" />}
-              confirmVariant="primary"
-              onConfirm={handleResetSizing}
-              onCancel={() => setResetConfirmOpen(false)}
-              confirmText="重置"
-            />
-          )}
-          {showPortalHeader &&
-            ReactDOM.createPortal(
-              <div
-                className="pc-fund-table pc-fund-table-portal-header"
-                ref={portalHeaderRef}
-                style={{
-                  position: 'fixed',
-                  top: effectiveStickyTop,
-                  left: portalHorizontal.left,
-                  right: portalHorizontal.right,
-                  zIndex: 9999,
-                  overflowX: 'auto',
-                  scrollbarWidth: 'none'
-                }}
-              >
-                <div
-                  className="table-header-row table-header-row-scroll"
-                  style={{ minWidth: totalHeaderWidth, width: 'fit-content' }}
-                >
-                  {headerGroup?.headers.map((header) => {
-                    const style = getCommonPinningStyles(header.column, true);
-                    const isNameColumn =
-                      header.column.id === 'fundName' || header.column.columnDef?.accessorKey === 'fundName';
-                    const isRightAligned = NON_FROZEN_COLUMN_IDS.includes(header.column.id);
-                    const align = isNameColumn ? '' : isRightAligned ? 'text-right' : 'text-center';
-                    const colId = header.column.id || header.column.columnDef?.accessorKey;
-                    const { sortKey, isSorted, isSortEnabled } = getSortHeaderMeta(colId);
-                    return (
-                      <div
-                        key={header.id}
-                        className={`table-header-cell ${align} ${isSortEnabled ? 'sortable' : ''}`}
-                        style={{
-                          ...style,
-                          cursor: isSortEnabled ? 'pointer' : 'default',
-                          userSelect: isSortEnabled ? 'none' : 'auto'
-                        }}
-                        onClick={() => {
-                          if (isSortEnabled && onSortChange) {
-                            onSortChange(sortKey);
-                          }
-                        }}
-                      >
-                        <div
-                          style={{
-                            paddingRight: isRightAligned ? '20px' : '0',
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 4
-                          }}
-                        >
-                          {header.isPlaceholder
-                            ? null
-                            : flexRender(header.column.columnDef.header, header.getContext())}
-                          {isSortEnabled && (
-                            <span
-                              style={{
-                                display: 'inline-flex',
-                                flexDirection: 'column',
-                                lineHeight: 1,
-                                fontSize: '8px',
-                                opacity: isSorted ? 1 : 0.3
-                              }}
-                            >
-                              <span style={{ opacity: isSorted && sortOrder === 'asc' ? 1 : 0.3 }}>▲</span>
-                              <span style={{ opacity: isSorted && sortOrder === 'desc' ? 1 : 0.3 }}>▼</span>
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>,
-              document.body
-            )}
         </div>
         {!!(cardDialogRow && getFundCardProps) && (
           <FundDetailDialog

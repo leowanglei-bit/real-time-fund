@@ -1,7 +1,7 @@
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import timezone from 'dayjs/plugin/timezone';
-import { isArray, isNumber, isObject, isString } from 'lodash';
+import { isArray, isNil, isNumber, isObject, isString } from 'lodash';
 import { storageStore } from '../stores';
 import { withRetry } from '../lib/asyncHelper';
 import { getQueryClient } from '../lib/get-query-client';
@@ -451,22 +451,17 @@ export const loadScript = (url, options = {}) => {
 
 export const fetchFundNetValue = async (code, date) => {
   if (typeof window === 'undefined') return null;
-  const url = `https://fundf10.eastmoney.com/F10DataApi.aspx?type=lsjz&code=${code}&page=1&per=1&sdate=${date}&edate=${date}`;
+  // F10DataApi.aspx 已失效，改用 pingzhongdata 查找指定日期净值
   try {
-    const apidata = await loadScript(url, { staleTime: getNetValueStaleTime() });
-    if (apidata && apidata.content) {
-      const content = apidata.content;
-      if (content.includes('暂无数据')) return null;
-      const rows = content.split('<tr>');
-      for (const row of rows) {
-        if (row.includes(`<td>${date}</td>`)) {
-          const cells = row.match(/<td[^>]*>(.*?)<\/td>/g);
-          if (cells && cells.length >= 2) {
-            const valStr = cells[1].replace(/<[^>]+>/g, '');
-            const val = parseFloat(valStr);
-            return isNaN(val) ? null : val;
-          }
-        }
+    const pz = await fetchFundPingzhongdata(String(code).trim(), { cacheTime: getNetValueStaleTime() });
+    const trend = pz?.Data_netWorthTrend;
+    if (!isArray(trend) || trend.length === 0) return null;
+    for (const d of trend) {
+      if (!d || !isNumber(d.x)) continue;
+      const pointDate = dayjs(d.x).tz(TZ).format('YYYY-MM-DD');
+      if (pointDate === date) {
+        const nav = Number(d.y);
+        return Number.isFinite(nav) ? nav : null;
       }
     }
     return null;
@@ -590,27 +585,51 @@ export const fetchFundNetValueRange = async (code, sdate, edate) => {
   }
   if (sdate > edate) return [];
 
+  // F10DataApi.aspx 已失效，改用 pingzhongdata 作为数据源
   const c = String(code).trim();
-  const merged = new Map();
-  let pageNum = 1;
-  const per = 500;
-  while (true) {
-    const url = `https://fundf10.eastmoney.com/F10DataApi.aspx?type=lsjz&code=${c}&page=${pageNum}&per=${per}&sdate=${sdate}&edate=${edate}`;
-    try {
-      const apidata = await loadScript(url);
-      const content = apidata?.content || '';
-      const batch = parseNetValuesFromLsjzContent(content);
-      if (!batch.length) break;
-      for (const row of batch) {
-        merged.set(row.date, row);
-      }
-      if (batch.length < per) break;
-      pageNum += 1;
-    } catch {
-      break;
+  try {
+    const pz = await fetchFundPingzhongdata(c);
+    const trend = pz?.Data_netWorthTrend;
+    if (!isArray(trend) || trend.length === 0) return [];
+
+    const valid = trend.filter((d) => d && isNumber(d.x) && Number.isFinite(Number(d.y))).sort((a, b) => a.x - b.x);
+
+    const byDate = new Map();
+    const pointByDate = new Map();
+    for (const d of valid) {
+      const date = dayjs(d.x).tz(TZ).format('YYYY-MM-DD');
+      const nav = Number(d.y);
+      if (!Number.isFinite(nav) || nav <= 0) continue;
+      byDate.set(date, nav);
+      pointByDate.set(date, d);
     }
+
+    const allDates = Array.from(byDate.keys()).sort();
+    const results = [];
+    for (let i = 0; i < allDates.length; i++) {
+      const date = allDates[i];
+      if (date < sdate || date > edate) continue;
+      const nav = byDate.get(date);
+      let growth = null;
+      if (i > 0) {
+        const prevNav = byDate.get(allDates[i - 1]);
+        if (Number.isFinite(prevNav) && prevNav > 0) {
+          growth = ((nav - prevNav) / prevNav) * 100;
+        }
+      }
+      let dividend = null;
+      const point = pointByDate.get(date);
+      const unitMoney = String(point?.unitMoney || '').trim();
+      const divMatch = unitMoney.match(/派现金(\d+(?:\.\d+)?)/);
+      if (divMatch) {
+        dividend = parseFloat(divMatch[1]);
+      }
+      results.push({ date, nav, growth, dividend });
+    }
+    return results;
+  } catch {
+    return [];
   }
-  return Array.from(merged.values()).sort((a, b) => a.date.localeCompare(b.date));
 };
 
 /**
@@ -697,6 +716,61 @@ export const fetchNetValueRangeFromTrend = async (code, sdate, edate, options = 
   }
 };
 
+/**
+ * 从业绩趋势接口（pingzhongdata.Data_netWorthTrend）中提取最新有效的净值与涨跌幅信息，
+ * 用于 F10 历史净值接口（lsjz）失效时的替代数据源。
+ * @param {string} code 基金代码
+ * @returns {Promise<{ dwjz: string, zzl: number, jzrq: string, lastNav: string|null, yesterdayZzl: number|null, yesterdayNavDelta: number|null }|null>}
+ */
+export const fetchNavMetricsFromTrendFallback = async (code) => {
+  if (typeof window === 'undefined') return null;
+  if (!isString(code) || !String(code).trim()) return null;
+
+  try {
+    const pz = await fetchFundPingzhongdata(String(code).trim(), { cacheTime: 60 * 60 * 1000 });
+    const trend = pz?.Data_netWorthTrend;
+    if (!isArray(trend) || trend.length === 0) return null;
+
+    const valid = trend
+      .filter(
+        (d) =>
+          isObject(d) &&
+          isNumber(d.x) &&
+          Number.isFinite(Number(d.y)) &&
+          !isNil(d.equityReturn) &&
+          Number.isFinite(Number(d.equityReturn))
+      )
+      .sort((a, b) => a.x - b.x);
+
+    if (valid.length === 0) return null;
+
+    const latest = valid[valid.length - 1];
+    const prev = valid.length > 1 ? valid[valid.length - 2] : null;
+
+    const dwjz = String(latest.y);
+    const zzl = Number(latest.equityReturn);
+    const jzrq = dayjs(latest.x).tz(TZ).format('YYYY-MM-DD');
+    const lastNav = !isNil(prev) ? String(prev.y) : null;
+    const yesterdayZzl =
+      !isNil(prev) && !isNil(prev.equityReturn) && Number.isFinite(Number(prev.equityReturn))
+        ? Number(prev.equityReturn)
+        : null;
+    const yesterdayNavDelta =
+      !isNil(prev) && Number.isFinite(Number(prev.y)) ? Number(latest.y) - Number(prev.y) : null;
+
+    return {
+      dwjz,
+      zzl,
+      jzrq,
+      lastNav,
+      yesterdayZzl,
+      yesterdayNavDelta
+    };
+  } catch {
+    return null;
+  }
+};
+
 const extractHoldingsReportDate = (html) => {
   if (!html) return null;
 
@@ -759,33 +833,23 @@ export const fetchFundDataFallback = async (c) => {
     try {
       // 尝试并行获取 F10 数据（失败时降级pingzhongdata）和通过搜索接口获取基金名称
       const f10Promise = (async () => {
-        try {
-          const url = `https://fundf10.eastmoney.com/F10DataApi.aspx?type=lsjz&code=${c}&page=1&per=3&sdate=&edate=`;
-          const apidata = await loadScript(url);
-          const content = apidata?.content || '';
-          const navList = parseNetValuesFromLsjzContent(content);
-          if (navList.length > 0) {
-            const latest = navList[navList.length - 1];
-            const previousNav = navList.length > 1 ? navList[navList.length - 2] : null;
-            const yM = computeYesterdayNavMetricsFromList(navList);
-            return { latest, previousNav, yM };
-          }
-        } catch (e) {}
-        // 降级：从 pingzhongdata 提取最新净值
-        try {
-          const pingzhong = await fetchAndParsePingzhongdata(c);
-          const trend = pingzhong?.Data_netWorthTrend;
-          if (isArray(trend) && trend.length > 0) {
-            const sorted = [...trend].filter(d => d && isNumber(d.x) && Number.isFinite(Number(d.y)))
-              .sort((a, b) => a.x - b.x);
-            if (sorted.length > 0) {
-              const latest = { nav: Number(sorted[sorted.length - 1].y), date: dayjs.tz(sorted[sorted.length - 1].x, TZ).format('YYYY-MM-DD') };
-              const previousNav = sorted.length > 1 ? { nav: Number(sorted[sorted.length - 2].y) } : null;
-              return { latest, previousNav, yM: { yesterdayZzl: null, yesterdayNavDelta: null } };
+        // F10DataApi.aspx 已失效，直接使用 pingzhongdata 获取净值指标
+        const trendFallback = await fetchNavMetricsFromTrendFallback(c);
+        if (!isNil(trendFallback)) {
+          return {
+            latest: {
+              date: trendFallback.jzrq,
+              nav: trendFallback.dwjz,
+              growth: trendFallback.zzl
+            },
+            previousNav: !isNil(trendFallback.lastNav) ? { nav: trendFallback.lastNav } : null,
+            yM: {
+              yesterdayZzl: trendFallback.yesterdayZzl,
+              yesterdayNavDelta: trendFallback.yesterdayNavDelta
             }
-          }
-        } catch (e2) {}
-        return { latest: null, previousNav: null, yM: {} };
+          };
+        }
+        return { latest: null, previousNav: null, yM: { yesterdayZzl: null, yesterdayNavDelta: null } };
       })();
 
       const namePromise = (async () => {
@@ -830,8 +894,6 @@ export const fetchFundDataFallback = async (c) => {
   });
 };
 
-// fundgz JSONP 固定回调名为 window.jsonpgz；这里做成“常驻分发器”以支持并发请求，避免覆盖全局回调导致串数据/悬挂。
-const JSONPGZ_DISPATCHER_KEY = '__rtf_jsonpgz_dispatcher_v1__';
 const RTF_FUND_DEBUG_LS_KEY = 'rtf_debug_fund';
 function fundDebugEnabled() {
   try {
@@ -851,93 +913,143 @@ function fundDebugLog(...args) {
     console.debug('[fund][debug]', ...args);
   } catch (e) {}
 }
-function ensureJsonpgzDispatcher() {
-  if (typeof window === 'undefined') return null;
-  if (window[JSONPGZ_DISPATCHER_KEY]) return window[JSONPGZ_DISPATCHER_KEY];
 
-  const previous = typeof window.jsonpgz === 'function' ? window.jsonpgz : null;
-  const pendingByCode = new Map(); // code -> Set(entry)
+// ============================================================================
+// FundValuationLast 批量微任务合并加载器 (DataLoader Pattern)
+// 替代原 fundgz.1234567.com.cn 单只 JSONP 接口，支持批量获取
+// 接口：https://fundcomapi.tiantianfunds.com/mm/newCore/FundValuationLast
+// ============================================================================
 
-  const dispatcher = (json) => {
-    try {
-      if (!json || !isObject(json)) {
-        fundDebugLog('jsonpgz called with invalid payload', json);
-        // 部分情况下接口会回调 jsonpgz() 但不给参数（undefined）。
-        // 若当前只有 1 个 pending，可视为该请求失败信号，直接触发其 fallback，避免一直等到超时。
-        if (pendingByCode.size === 1) {
-          const onlyKey = Array.from(pendingByCode.keys())[0];
-          const set = pendingByCode.get(onlyKey);
-          if (set && set.size > 0) {
-            fundDebugLog('jsonpgz invalid payload -> fail single pending', { fundcode: onlyKey, listeners: set.size });
-            pendingByCode.delete(onlyKey);
-            for (const entry of set) {
-              try {
-                entry?.cleanup?.();
-              } catch (e) {}
-              try {
-                entry?.onError?.(new Error('jsonpgz invalid payload'));
-              } catch (e) {}
-            }
-            return;
+const fundValuationLastInflight = new Map(); // code -> { promise, resolve, reject }
+const fundValuationLastQueue = new Set(); // Set(code)
+let fundValuationLastTimeout = null;
+
+const FUND_VALUATION_LAST_FIELDS = 'FCODE,SHORTNAME,GSZZL,GZTIME,GSZ,NAV,PDATE';
+const FUND_VALUATION_LAST_BATCH_SIZE = 50;
+const FUND_VALUATION_LAST_STALE_TIME = 10 * 1000; // 10s
+const FUND_VALUATION_LAST_TIMEOUT_MS = 8000;
+
+const processFundValuationLastQueue = async () => {
+  if (fundValuationLastQueue.size === 0) return;
+
+  const currentQueue = Array.from(fundValuationLastQueue);
+  fundValuationLastQueue.clear();
+  fundValuationLastTimeout = null;
+
+  // 按 BATCH_SIZE 分块请求
+  const chunks = [];
+  for (let i = 0; i < currentQueue.length; i += FUND_VALUATION_LAST_BATCH_SIZE) {
+    chunks.push(currentQueue.slice(i, i + FUND_VALUATION_LAST_BATCH_SIZE));
+  }
+
+  await Promise.all(
+    chunks.map(async (chunk) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), FUND_VALUATION_LAST_TIMEOUT_MS);
+      try {
+        const url = `https://fundcomapi.tiantianfunds.com/mm/newCore/FundValuationLast?FCODES=${encodeURIComponent(chunk.join(','))}&FIELDS=${encodeURIComponent(FUND_VALUATION_LAST_FIELDS)}`;
+        fundDebugLog('processFundValuationLastQueue', { count: chunk.length, codes: chunk });
+        const res = await fetch(url, { signal: controller.signal });
+        clearTimeout(timer);
+        if (!res.ok) throw new Error(`FundValuationLast HTTP ${res.status}`);
+        const json = await res.json();
+        if (!json?.success) throw new Error('FundValuationLast API returned failure');
+        const items = isArray(json.data) ? json.data : [];
+
+        const qc = getQueryClient();
+        const foundMap = new Map();
+        for (const item of items) {
+          const code = item.FCODE != null ? String(item.FCODE).trim() : '';
+          if (!code) continue;
+          // 注意：Number(null) === 0，必须先用 isNil 排除 null/undefined 再转换
+          const gszNum = !isNil(item.GSZ) ? Number(item.GSZ) : NaN;
+          const gszzlNum = !isNil(item.GSZZL) ? Number(item.GSZZL) : NaN;
+          const navNum = !isNil(item.NAV) ? Number(item.NAV) : NaN;
+          const valuation = {
+            code,
+            gsz: Number.isFinite(gszNum) ? gszNum : null,
+            gztime: !isNil(item.GZTIME) ? String(item.GZTIME).replace(/:(\d{2}):\d{2}$/, ':$1') : null,
+            gszzl: Number.isFinite(gszzlNum) ? gszzlNum : null,
+            valuationSource: 'fundgz'
+          };
+          // 附带字段（新接口比旧 fundgz JSONP 多提供净值与名称，供 fetchFundData 直接使用）
+          if (!isNil(item.SHORTNAME)) valuation.name = String(item.SHORTNAME);
+          if (Number.isFinite(navNum)) valuation.dwjz = String(navNum);
+          if (!isNil(item.PDATE)) valuation.jzrq = String(item.PDATE);
+
+          foundMap.set(code, valuation);
+          qc.setQueryData(qk.fundValuationLast(code), valuation, { staleTime: FUND_VALUATION_LAST_STALE_TIME });
+        }
+
+        // 分发结果
+        for (const code of chunk) {
+          const resolver = fundValuationLastInflight.get(code);
+          if (!resolver) continue;
+          const val = foundMap.get(code);
+          if (val) {
+            resolver.resolve(val);
+          } else {
+            resolver.reject(new Error(`FundValuationLast no data for ${code}`));
           }
+          fundValuationLastInflight.delete(code);
         }
-        if (previous) previous(json);
-        return;
-      }
-      const code = json.fundcode != null ? String(json.fundcode).trim() : '';
-      const set = code ? pendingByCode.get(code) : null;
-      if (!set || set.size === 0) {
-        fundDebugLog('jsonpgz no pending match', { fundcode: code, pendingKeys: Array.from(pendingByCode.keys()) });
-        if (previous) previous(json);
-        return;
-      }
-
-      fundDebugLog('jsonpgz dispatch', { fundcode: code, listeners: set.size });
-      pendingByCode.delete(code);
-      for (const entry of set) {
-        try {
-          entry?.cleanup?.();
-        } catch (e) {}
-        try {
-          entry?.onJson?.(json);
-        } catch (e) {
-          try {
-            entry?.onError?.(e);
-          } catch (e2) {}
+      } catch (e) {
+        clearTimeout(timer);
+        fundDebugLog('processFundValuationLastQueue error', { error: e?.message, codes: chunk });
+        // 该分片内所有 code 统一 reject
+        for (const code of chunk) {
+          const resolver = fundValuationLastInflight.get(code);
+          if (!resolver) continue;
+          resolver.reject(e);
+          fundValuationLastInflight.delete(code);
         }
       }
-    } catch (e) {
-      if (previous) previous(json);
-    }
-  };
+    })
+  );
+};
 
-  const api = {
-    add(code, entry) {
-      const k = code != null ? String(code).trim() : '';
-      if (!k) return () => {};
-      let set = pendingByCode.get(k);
-      if (!set) {
-        set = new Set();
-        pendingByCode.set(k, set);
-      }
-      set.add(entry);
-      fundDebugLog('jsonpgz add pending', { fundcode: k, pendingCount: set.size });
-      return () => {
-        const cur = pendingByCode.get(k);
-        if (!cur) return;
-        cur.delete(entry);
-        if (cur.size === 0) pendingByCode.delete(k);
-        fundDebugLog('jsonpgz remove pending', { fundcode: k, remaining: cur.size });
-      };
-    },
-    previous
-  };
+/**
+ * 批量获取基金估值（FundValuationLast API）
+ * 内部使用微任务合并（setTimeout 0），将同一事件循环内的并发单只请求合并为一次批量 API 调用。
+ * @param {string} code - 基金编码
+ * @returns {Promise<UnifiedFundValuation>}
+ */
+const fetchFundValuationLastBatched = (code) => {
+  const c = code != null ? String(code).trim() : '';
+  if (!c) return Promise.reject(new Error('基金编码无效'));
 
-  window.jsonpgz = dispatcher;
-  window[JSONPGZ_DISPATCHER_KEY] = api;
-  fundDebugLog('jsonpgz dispatcher installed', { hadPrevious: Boolean(previous) });
-  return api;
-}
+  if (typeof window === 'undefined' || typeof fetch === 'undefined') {
+    return Promise.reject(new Error('无浏览器环境'));
+  }
+
+  // 优先读 TanStack Query 缓存
+  const qc = getQueryClient();
+  const cached = qc.getQueryData(qk.fundValuationLast(c));
+  if (cached !== undefined) {
+    return Promise.resolve(cached);
+  }
+
+  // 去重：已有相同 code 的 inflight 请求时直接复用
+  const existing = fundValuationLastInflight.get(c);
+  if (existing) return existing.promise;
+
+  // 新增 inflight + 入队
+  let resolveFn;
+  let rejectFn;
+  const promise = new Promise((resolve, reject) => {
+    resolveFn = resolve;
+    rejectFn = reject;
+  });
+  fundValuationLastInflight.set(c, { promise, resolve: resolveFn, reject: rejectFn });
+  fundValuationLastQueue.add(c);
+
+  // 触发微任务合并
+  if (fundValuationLastQueue.size > 0 && !fundValuationLastTimeout) {
+    fundValuationLastTimeout = setTimeout(processFundValuationLastQueue, 0);
+  }
+
+  return promise;
+};
 
 /** 同一基金代码并发的新浪估值 JSONP 去重，避免数据源 2/3 各打一遍 */
 const sinaEstimateNetworthInflight = new Map();
@@ -946,6 +1058,7 @@ function normalizeValuationDataSource(dataSource) {
   const n = Number(dataSource);
   if (n === 2) return 2;
   if (n === 3) return 3;
+  if (n === 4) return 4;
   return 1;
 }
 
@@ -1018,7 +1131,7 @@ function fetchSinaEstimateNetworthResponse(code) {
  */
 
 /**
- * 从 Supabase gs_qdii 表获取 QDII 基金的估值数据（作为天天基金数据源 1 的 fallback）
+ * 从 Supabase gs_qdii 表获取 QDII 基金的估值数据（数据源 4）
  */
 export const fetchQdiiValuationFromSupabase = async (code) => {
   if (!code || !isSupabaseConfigured) return null;
@@ -1041,6 +1154,34 @@ export const fetchQdiiValuationFromSupabase = async (code) => {
     };
   } catch (e) {
     return null;
+  }
+};
+
+/**
+ * 检查指定基金编码是否存在于 Supabase gs_qdii 表中
+ * 结果通过 TanStack Query 缓存 12 小时。
+ * @param {string} code - 基金编码
+ * @returns {Promise<boolean>}
+ */
+export const isQdiiFund = async (code) => {
+  if (!code || !isSupabaseConfigured) return false;
+  const normalized = String(code).trim();
+  if (!normalized) return false;
+
+  const qc = getQueryClient();
+  try {
+    return await qc.fetchQuery({
+      queryKey: qk.isQdiiFund(normalized),
+      queryFn: async () => {
+        const { data, error } = await withRetry(() =>
+          supabase.from('gs_qdii').select('fund_code').eq('fund_code', normalized).maybeSingle()
+        );
+        return !error && data != null;
+      },
+      staleTime: 12 * 60 * 60 * 1000
+    });
+  } catch {
+    return false;
   }
 };
 
@@ -1086,7 +1227,7 @@ export async function fetchBestValuationSource(code, jzrq, actualZzl) {
  * @param {string} fundCode - 基金编码
  * @returns {Promise<number|null>} 数据源 ID (1/2/3) 或 null
  */
-const SOURCE_NAME_TO_ID = { fundgz: 1, sina_ds2: 2, sina_ds3: 3 };
+const SOURCE_NAME_TO_ID = { fundgz: 1, sina_ds2: 2, sina_ds3: 3, supabase_qdii: 4 };
 
 export async function fetchFundBestSource(fundCode) {
   if (!isSupabaseConfigured) return null;
@@ -1163,17 +1304,29 @@ export async function fetchFundsBestSources(fundCodes) {
 /**
  * 按基金编码与数据源类型获取估值（天天基金 fundgz 或新浪估算曲线末点）。
  * @param {string} code - 基金编码
- * @param {number | string} [dataSource=1] - 1 天天基金；2、3 新浪估算不同口径
+ * @param {number | string} [dataSource=1] - 1 天天基金；2、3 新浪估算不同口径；4 Supabase QDII
  * @returns {Promise<UnifiedFundValuation>}
  */
 export async function fetchFundValuationBySource(code, dataSource = 1) {
-  if (typeof window === 'undefined' || typeof document === 'undefined') {
-    throw new Error('无浏览器环境');
-  }
   const c = code != null ? String(code).trim() : '';
   if (!c) throw new Error('基金编码无效');
 
   const ds = normalizeValuationDataSource(dataSource);
+
+  // 数据源 4：Supabase gs_qdii 表
+  if (ds === 4) {
+    const qdii = await fetchQdiiValuationFromSupabase(c);
+    if (!qdii) throw new Error('gs_qdii no data');
+    return {
+      code: c,
+      ...qdii,
+      gsz: null // 由 fetchFundData 等调用方配合 dwjz 计算
+    };
+  }
+
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    throw new Error('无浏览器环境');
+  }
 
   if (ds === 2 || ds === 3) {
     fundDebugLog('fetchFundValuationBySource sina', { code: c, dataSource: ds });
@@ -1219,100 +1372,9 @@ export async function fetchFundValuationBySource(code, dataSource = 1) {
     };
   }
 
-  const dispatcher = ensureJsonpgzDispatcher();
-  if (!dispatcher) throw new Error('无浏览器环境');
-
-  fundDebugLog('fetchFundValuationBySource fundgz', { code: c });
-  const gzUrl = `https://fundgz.1234567.com.cn/js/${c}.js?rt=${Date.now()}`;
-
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    const settleOnce = (fn) => (arg) => {
-      if (settled) return;
-      settled = true;
-      fn(arg);
-    };
-    const safeResolve = settleOnce(resolve);
-    const safeReject = settleOnce(reject);
-
-    const trySupabaseFallback = async (originalError) => {
-      if (!isSupabaseConfigured) {
-        safeReject(originalError || new Error('gz failed'));
-        return;
-      }
-      fundDebugLog('fetchFundValuationBySource try supabase fallback', { code: c });
-      const qdii = await fetchQdiiValuationFromSupabase(c);
-      if (qdii) {
-        safeResolve({
-          code: c,
-          ...qdii,
-          gsz: null // 由 fetchFundData 等调用方配合 dwjz 计算
-        });
-      } else {
-        safeReject(originalError || new Error('gz failed and no qdii fallback'));
-      }
-    };
-
-    const scriptGz = document.createElement('script');
-    scriptGz.src = gzUrl;
-    scriptGz.async = true;
-
-    const cleanupScript = () => {
-      try {
-        if (timer) clearTimeout(timer);
-      } catch (e) {}
-      try {
-        if (document.body && document.body.contains(scriptGz)) document.body.removeChild(scriptGz);
-      } catch (e) {}
-      try {
-        if (removePending) removePending();
-      } catch (e) {}
-    };
-
-    const onTimeout = () => {
-      fundDebugLog('fetchFundValuationBySource gz timeout', { code: c, timeoutMs: 8000 });
-      cleanupScript();
-      trySupabaseFallback(new Error('gz timeout'));
-    };
-
-    const timer = setTimeout(onTimeout, 5000);
-
-    let removePending = null;
-    removePending = dispatcher.add(c, {
-      cleanup: cleanupScript,
-      onJson: (json) => {
-        fundDebugLog('fetchFundValuationBySource jsonpgz', { code: c, fundcode: json?.fundcode });
-        cleanupScript();
-
-        if (!json || !isObject(json)) {
-          trySupabaseFallback(new Error('invalid json'));
-          return;
-        }
-
-        const gszzlNum = Number(json.gszzl);
-        const gszNum = Number(json.gsz);
-        safeResolve({
-          code: json.fundcode != null ? String(json.fundcode).trim() : c,
-          gsz: Number.isFinite(gszNum) ? gszNum : json.gsz,
-          gztime: json.gztime != null ? String(json.gztime).replace(/:(\d{2}):\d{2}$/, ':$1') : null,
-          gszzl: Number.isFinite(gszzlNum) ? gszzlNum : json.gszzl,
-          valuationSource: 'fundgz'
-        });
-      },
-      onError: (e) => {
-        cleanupScript();
-        trySupabaseFallback(e || new Error('gz error callback'));
-      }
-    });
-
-    scriptGz.onerror = () => {
-      fundDebugLog('fetchFundValuationBySource gz script error', { code: c, url: gzUrl });
-      cleanupScript();
-      trySupabaseFallback(new Error('gz script error'));
-    };
-
-    document.body.appendChild(scriptGz);
-  });
+  // 数据源 1：天天基金 FundValuationLast API（支持批量，内部自动合并并发请求）
+  fundDebugLog('fetchFundValuationBySource fundvaluationlast', { code: c });
+  return fetchFundValuationLastBatched(c);
 }
 
 /**
@@ -1376,84 +1438,11 @@ export const fetchFundData = async (c, overrideDataSource) => {
     } catch (e) {}
   }
 
-  // 1. 发起并发的历史净值和重仓请求
-  // 优先尝试 F10DataApi（Script Tag），失败时降级到 pingzhongdata
-  const lsjzPromise = (async () => {
-    try {
-      const url = `https://fundf10.eastmoney.com/F10DataApi.aspx?type=lsjz&code=${code}&page=1&per=3&sdate=&edate=`;
-      const apidata = await loadScript(url, { staleTime: getNetValueStaleTime() });
-      const content = apidata?.content || '';
-      const navList = parseNetValuesFromLsjzContent(content);
-      if (navList.length > 0) {
-        const latest = navList[navList.length - 1];
-        const previousNav = navList.length > 1 ? navList[navList.length - 2] : null;
-        const yM = computeYesterdayNavMetricsFromList(navList);
-        return {
-          dwjz: String(latest.nav),
-          zzl: Number.isFinite(latest.growth) ? latest.growth : null,
-          jzrq: latest.date,
-          lastNav: previousNav ? String(previousNav.nav) : null,
-          yesterdayZzl: yM.yesterdayZzl,
-          yesterdayNavDelta: yM.yesterdayNavDelta
-        };
-      }
-    } catch (e) {
-      // F10DataApi 可能因 Referer 校验失败，降级
-    }
-    // 降级：从 pingzhongdata 提取最新净值
-    try {
-      const pingzhong = await fetchAndParsePingzhongdata(code);
-      const trend = pingzhong?.Data_netWorthTrend;
-      if (isArray(trend) && trend.length > 0) {
-        const sorted = [...trend].filter(d => d && isNumber(d.x) && Number.isFinite(Number(d.y)))
-          .sort((a, b) => a.x - b.x);
-        if (sorted.length > 0) {
-          const latest = sorted[sorted.length - 1];
-          const previous = sorted.length > 1 ? sorted[sorted.length - 2] : null;
-          const jzrq = latest.x ? dayjs.tz(latest.x, TZ).format('YYYY-MM-DD') : null;
-          const dwjzVal = Number(latest.y);
-          const lastNavVal = previous && previous.y != null ? String(Number(previous.y)) : null;
-          const zzlVal = previous && Number.isFinite(Number(previous.y)) && Number(previous.y) !== 0
-            ? ((dwjzVal - Number(previous.y)) / Number(previous.y)) * 100 : null;
-          return {
-            dwjz: Number.isFinite(dwjzVal) ? String(dwjzVal) : null,
-            zzl: zzlVal,
-            jzrq: jzrq,
-            lastNav: lastNavVal,
-            yesterdayZzl: null,
-            yesterdayNavDelta: null
-          };
-        }
-      }
-    } catch (e2) {
-      // pingzhongdata 也失败
-    }
-    return null;
-  })();
+  // F10DataApi.aspx 已失效，直接使用 pingzhongdata 获取历史净值指标
+  const lsjzPromise = fetchNavMetricsFromTrendFallback(code);
 
   // 2. 发起估值请求
-  // 对于已知 valuationSource 为 supabase_qdii 的基金（dataSource=1），直接走 Supabase 查询，
-  // 避免 fundgz JSONP 对 QDII 基金无响应导致等待超时
-  const gzPromise =
-    storedValuationSource === 'supabase_qdii' && isSupabaseConfigured && normalizeValuationDataSource(dataSource) === 1
-      ? fetchQdiiValuationFromSupabase(code).then((qdii) => {
-          if (qdii) return { code, ...qdii, gsz: null };
-          // Supabase 无数据时，清除存储的 supabase_qdii 标记，避免下次重复走此路径
-          try {
-            const storedFunds = storageStore.getItem('funds', []);
-            if (isArray(storedFunds)) {
-              const idx = storedFunds.findIndex((x) => x.code === code);
-              if (idx !== -1 && storedFunds[idx].valuationSource === 'supabase_qdii') {
-                const updated = [...storedFunds];
-                updated[idx] = { ...updated[idx], valuationSource: undefined };
-                storageStore.setItem('funds', updated);
-              }
-            }
-          } catch (e) {}
-          // 回退到常规估值流程（fundgz → pingzhongdata）
-          return fetchFundValuationBySource(code, dataSource);
-        })
-      : fetchFundValuationBySource(code, dataSource);
+  const gzPromise = fetchFundValuationBySource(code, dataSource);
 
   // 3. 编排并合并数据
   return new Promise(async (resolve, reject) => {
@@ -1524,21 +1513,23 @@ export const fetchFundHoldings = async (code) => {
   if (!code) return { holdings: [], holdingsReportDate: null, holdingsIsLastQuarter: false };
   return new Promise((resolveH) => {
     fundDebugLog('fetchFundHoldings start', { code });
-    const holdingsUrl = `https://fundf10.eastmoney.com/FundArchivesDatas.aspx?type=jjcc&code=${code}&topline=10&year=&month=&_=${Date.now()}`;
+    // FundArchivesDatas.aspx 已失效，改用移动端 API FundMNInverstPosition
+    const holdingsUrl = `https://fundmobapi.eastmoney.com/FundMNewApi/FundMNInverstPosition?FCODE=${code}&deviceid=Wap&plat=WAP&product=EFund&version=2.0.0`;
     getQueryClient()
       .fetchQuery({
         queryKey: qk.fundHoldingsArchives(code),
         queryFn: async () => {
-          const r = await runEastmoneyF10ScriptForApidata(holdingsUrl);
-          if (!r?.ok) throw new Error(r?.error || '数据加载失败');
-          return r.apidata;
+          const resp = await fetch(holdingsUrl);
+          if (!resp.ok) throw new Error('数据加载失败');
+          const json = await resp.json();
+          if (!json || !json.Success) throw new Error(json?.ErrMsg || '数据加载失败');
+          return json;
         },
         staleTime: 60 * 60 * 1000
       })
-      .then(async (apidata) => {
+      .then(async (json) => {
         let holdings = [];
-        const html = apidata?.content || '';
-        const holdingsReportDate = extractHoldingsReportDate(html);
+        const holdingsReportDate = json?.Expansion || null;
         const holdingsIsLastQuarter = isLastQuarterReport(holdingsReportDate);
 
         // 如果不是上一季度末的披露数据，则不展示重仓（并避免继续解析/请求行情）
@@ -1547,53 +1538,12 @@ export const fetchFundHoldings = async (code) => {
           return;
         }
 
-        const headerRow = (html.match(/<thead[\s\S]*?<tr[\s\S]*?<\/tr>[\s\S]*?<\/thead>/i) || [])[0] || '';
-        const headerCells = (headerRow.match(/<th[\s\S]*?>([\s\S]*?)<\/th>/gi) || []).map((th) =>
-          th.replace(/<[^>]*>/g, '').trim()
-        );
-        let idxCode = -1,
-          idxName = -1,
-          idxWeight = -1;
-        headerCells.forEach((h, i) => {
-          const t = h.replace(/\s+/g, '');
-          if (idxCode < 0 && (t.includes('股票代码') || t.includes('证券代码'))) idxCode = i;
-          if (idxName < 0 && (t.includes('股票名称') || t.includes('证券名称'))) idxName = i;
-          if (idxWeight < 0 && (t.includes('占净值比例') || t.includes('占比'))) idxWeight = i;
-        });
-        const rows = html.match(/<tbody[\s\S]*?<\/tbody>/i) || [];
-        const dataRows = rows.length
-          ? rows[0].match(/<tr[\s\S]*?<\/tr>/gi) || []
-          : html.match(/<tr[\s\S]*?<\/tr>/gi) || [];
-        for (const r of dataRows) {
-          const tds = (r.match(/<td[\s\S]*?>([\s\S]*?)<\/td>/gi) || []).map((td) => td.replace(/<[^>]*>/g, '').trim());
-          if (!tds.length) continue;
-          let hc = '';
-          let hn = '';
-          let hw = '';
-          if (idxCode >= 0 && tds[idxCode]) {
-            const raw = String(tds[idxCode] || '').trim();
-            const mA = raw.match(/(\d{6})/);
-            const mHK = raw.match(/(\d{5})/);
-            // 海外股票常见为英文代码（如 AAPL / usAAPL / TSLA.US / 0700.HK）
-            const mAlpha = raw.match(/\b([A-Za-z]{1,10})\b/);
-            hc = mA ? mA[1] : mHK ? mHK[1] : mAlpha ? mAlpha[1].toUpperCase() : raw;
-          } else {
-            const codeIdx = tds.findIndex((txt) => /^\d{6}$/.test(txt));
-            if (codeIdx >= 0) hc = tds[codeIdx];
-          }
-          if (idxName >= 0 && tds[idxName]) {
-            hn = tds[idxName];
-          } else if (hc) {
-            const i = tds.findIndex((txt) => txt && txt !== hc && !/%$/.test(txt));
-            hn = i >= 0 ? tds[i] : '';
-          }
-          if (idxWeight >= 0 && tds[idxWeight]) {
-            const wm = tds[idxWeight].match(/([\d.]+)\s*%/);
-            hw = wm ? `${wm[1]}%` : tds[idxWeight];
-          } else {
-            const wIdx = tds.findIndex((txt) => /\d+(?:\.\d+)?\s*%/.test(txt));
-            hw = wIdx >= 0 ? tds[wIdx].match(/([\d.]+)\s*%/)?.[1] + '%' : '';
-          }
+        // 从移动端 API 响应中解析重仓股
+        const fundStocks = json?.Datas?.fundStocks || [];
+        for (const s of fundStocks) {
+          const hc = String(s.GPDM || '').trim();
+          const hn = String(s.GPJC || '').trim();
+          const hw = s.JZBL ? `${s.JZBL}%` : '';
           if (hc || hn || hw) {
             holdings.push({ code: hc, name: hn, weight: hw, change: null });
           }
@@ -1878,7 +1828,7 @@ const MARKET_INDEX_KEYS = [
   { code: 'sh000903', varKey: 'v_sh000903', name: '中证A100' },
 
   // 行 5：等权 / 国证 / 纳指
-  { code: 'sh000932', varKey: 'v_sh000932', name: '500等权' },
+  { code: 'sh000932', varKey: 'v_sh000932', name: '中证消费' },
   { code: 'sz399303', varKey: 'v_sz399303', name: '国证2000' },
   { code: 'usIXIC', varKey: 'v_usIXIC', name: '纳斯达克' },
   { code: 'usNDX', varKey: 'v_usNDX', name: '纳斯达克100' },
@@ -1937,9 +1887,25 @@ function parseGlobalIndexRaw(data) {
   };
 }
 
+const fetchTopixFromWorker = async () => {
+  try {
+    const res = await fetch('https://getgztpx.934585316.workers.dev/');
+    if (res.ok) {
+      const json = await res.json();
+      if (json?.success && json?.data) {
+        return json.data;
+      }
+    }
+  } catch (e) {
+    console.warn('Fetch TOPIX from Cloudflare Worker failed:', e);
+  }
+  return null;
+};
+
 export const fetchMarketIndices = async () => {
   if (typeof window === 'undefined' || typeof document === 'undefined') return [];
-  return new Promise((resolve, reject) => {
+
+  const fetchTencentIndices = new Promise((resolve, reject) => {
     const script = document.createElement('script');
     const codes = MARKET_INDEX_KEYS.map((item) => item.code).join(',');
     script.src = `https://qt.gtimg.cn/q=${codes}&_t=${Date.now()}`;
@@ -1974,6 +1940,26 @@ export const fetchMarketIndices = async () => {
     };
     document.body.appendChild(script);
   });
+
+  const [indicesResult, topixResult] = await Promise.allSettled([fetchTencentIndices, fetchTopixFromWorker()]);
+
+  const list = indicesResult.status === 'fulfilled' ? indicesResult.value : [];
+  const topixData = topixResult.status === 'fulfilled' ? topixResult.value : null;
+
+  if (topixData && list.length > 0) {
+    const idx = list.findIndex((item) => item.code === 'gzTPX');
+    if (idx !== -1) {
+      list[idx] = {
+        name: '东证指数',
+        code: 'gzTPX',
+        price: topixData.price,
+        change: topixData.change,
+        changePercent: topixData.changePercent
+      };
+    }
+  }
+
+  return list;
 };
 
 export const fetchLatestRelease = async () => {

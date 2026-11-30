@@ -1,5 +1,38 @@
 # 基估宝-实时基金估值
 
+一个基于 Next.js 开发的基金估值与重仓股实时追踪工具。采用玻璃拟态设计（Glassmorphism），支持移动端适配。
+
+- **项目介绍官网**：[https://jigubao.app/home/](https://jigubao.app/home/)
+- **应用预览地址**：
+  1. [https://jigubao.app/](https://jigubao.app/) （推荐，加速国内访问）
+  2. [https://hzm0321.github.io/real-time-fund/](https://hzm0321.github.io/real-time-fund/)
+
+## 📸 界面预览
+
+### PC 端界面
+
+<img src="./doc/pc-demo-01.png" width="600" alt="PC 端主界面">
+
+---
+
+<img src="./doc/pc-demo-02.png" width="600" alt="PC 端交易与设置">
+
+---
+
+### 移动端界面
+
+<img src="./doc/mobile-demo-01.png" width="300" alt="移动端适配界面">
+
+## Star History
+
+<a href="https://www.star-history.com/?repos=hzm0321%2Freal-time-fund&type=date&legend=top-left">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=hzm0321/real-time-fund&type=date&theme=dark&legend=top-left&sealed_token=uqcuaLvgb3Aq07R3KcrXIc_PUJ4IWyDLbNFrAREdVyaDQbln1bhfGGTJKYc8MAZBTS-c1BsyGO8Vyl9FduEa32KDI_dmFw8j4UaArC7ROA4g5MMR087plPKENee8zZQDDQ_YFnFGbairNxciy_MdnPK3mxtO5OIQ6TTzBmTawwiMDx7Kyt_cgCc6xvUH" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=hzm0321/real-time-fund&type=date&legend=top-left&sealed_token=uqcuaLvgb3Aq07R3KcrXIc_PUJ4IWyDLbNFrAREdVyaDQbln1bhfGGTJKYc8MAZBTS-c1BsyGO8Vyl9FduEa32KDI_dmFw8j4UaArC7ROA4g5MMR087plPKENee8zZQDDQ_YFnFGbairNxciy_MdnPK3mxtO5OIQ6TTzBmTawwiMDx7Kyt_cgCc6xvUH" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=hzm0321/real-time-fund&type=date&legend=top-left&sealed_token=uqcuaLvgb3Aq07R3KcrXIc_PUJ4IWyDLbNFrAREdVyaDQbln1bhfGGTJKYc8MAZBTS-c1BsyGO8Vyl9FduEa32KDI_dmFw8j4UaArC7ROA4g5MMR087plPKENee8zZQDDQ_YFnFGbairNxciy_MdnPK3mxtO5OIQ6TTzBmTawwiMDx7Kyt_cgCc6xvUH" />
+ </picture>
+</a>
+
 ## ✨ 特性
 
 - **实时估值**：通过输入基金编号，实时获取并展示基金的单位净值、估值净值及实时涨跌幅。
@@ -28,6 +61,30 @@
   - 重仓数据：东方财富 (HTML Parsing)
   - 股票行情：腾讯财经 (Script Tag Injection)
 - **部署**：GitHub Actions + GitHub Pages
+
+## 💻 命令行工具 (@jigubao/cli)
+
+为了方便开发者和终端极客在终端快速查询基金数据、管理云端自选与持仓，项目提供了官方命令行工具 `@jigubao/cli`。
+
+### 安装
+
+可通过 npm 全局安装：
+
+```bash
+npm install -g @jigubao/cli
+```
+
+### 核心功能
+
+- **安全登录** (`jgb login`)：使用 Supabase Auth 邮箱验证码（Email OTP）无密码登录，安全便捷。
+- **状态查询** (`jgb status`)：快速校验本地登录状态。
+- **基金搜索** (`jgb search <keyword>`)：支持按名称或 6 位代码模糊搜索基金。
+- **实时估值** (`jgb price <code>`)：查询指定基金的实时估值、最新净值及盘中估算涨跌幅。
+- **云端同步** (`jgb portfolio list`)：查询同步保存在云端的自选基金、持仓份额及交易详情。
+- **脚本友好** (支持 `--json`)：除登录/登出外，所有指令均支持 `--json` 输出，便于与 `jq` 或其他脚本工具结合。
+- **安全退出** (`jgb logout`)：注销并清理本地及云端的登录会话。
+
+更多关于 CLI 的开发与高级用法，请参阅 [基估宝命令行工具说明文档 (jgb-cli/README.md)](https://jigubao.app/home/docs/cli/intro)。
 
 ## 🚀 快速开始
 
@@ -209,3 +266,28 @@ npm run build
 2. **查看详情**：卡片将展示实时估值及前 10 重仓股的占比与今日涨跌。
 3. **调整频率**：点击右上角“设置”图标，可调整自动刷新的间隔时间。
 4. **删除基金**：点击卡片右上角的红色删除图标即可移除。
+
+## 💬 开发者交流群
+
+欢迎基金实时开发者加入微信群聊讨论开发与协作：
+
+<img src="./doc/weChatGroupDevelop.jpg" width="300">
+
+## 📝 免责声明
+
+本项目所有数据均来自公开接口，仅供个人学习及参考使用。数据可能存在延迟，不作为任何投资建议。
+
+## 📄 开源协议 (License)
+
+本项目采用 **[GNU Affero General Public License v3.0](https://www.gnu.org/licenses/agpl-3.0.html)**（AGPL-3.0）开源协议。
+
+- **允许**：自由使用、修改、分发本软件；若你通过网络服务向用户提供基于本项目的修改版本，须向该服务的用户提供对应源代码。
+- **要求**：基于本项目衍生或修改的作品需以相同协议开源，并保留版权声明与协议全文。
+- **无担保**：软件按「原样」提供，不提供任何明示或暗示的担保。
+
+完整协议文本见仓库根目录 [LICENSE](./LICENSE) 文件，或 [GNU AGPL v3 官方说明](https://www.gnu.org/licenses/agpl-3.0.html)。
+
+---
+
+二开或转载需注明出处。  
+Made by [hzm](https://github.com/hzm0321)

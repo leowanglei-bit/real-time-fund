@@ -18,7 +18,7 @@ html {
   font-size: 16px;
 }
 
-@media (max-width: 640px), (pointer: coarse) {
+@media (max-width: 640px) {
   html {
     font-size: clamp(13px, 3.84vw, 16px);
   }
@@ -455,9 +455,11 @@ body::before {
   color: var(--muted);
 }
 
-[data-theme='light'] .tab:hover {
-  color: var(--primary);
-  background: rgba(8, 145, 178, 0.1);
+@media (min-width: 641px) and (hover: hover) {
+  [data-theme='light'] .tab:hover {
+    color: var(--primary);
+    background: rgba(8, 145, 178, 0.1);
+  }
 }
 
 [data-theme='light'] .tab.active {
@@ -491,7 +493,7 @@ body::before {
     0 8px 10px -6px rgba(0, 0, 0, 0.06);
 }
 
-@media (max-width: 640px), (pointer: coarse) {
+@media (max-width: 640px) {
   [data-theme='light'] .filter-bar {
     background: rgba(255, 255, 255, 0.95);
     border-bottom-color: var(--border);
@@ -806,7 +808,7 @@ body::before {
 }
 
 /* Mobile Search Logic */
-@media (max-width: 640px), (pointer: coarse) {
+@media (max-width: 640px) {
   /* Default: Search hidden, Trigger visible */
   .navbar-add-fund {
     display: flex;
@@ -904,7 +906,7 @@ body::before {
   /*padding-top: 100px;*/
 }
 
-@media (max-width: 640px), (pointer: coarse) {
+@media (max-width: 640px) {
   .content {
     padding-top: 140px;
     overflow-x: clip;
@@ -1062,7 +1064,7 @@ input[type='number'] {
   font-size: 12px;
 }
 
-@media (max-width: 640px), (pointer: coarse) {
+@media (max-width: 640px) {
   .input {
     font-size: 16px;
     /* 防止 iOS 在输入时自动放大 */
@@ -1155,7 +1157,7 @@ input[type='number'] {
   gap: 8px;
 }
 
-@media (max-width: 640px), (pointer: coarse) {
+@media (max-width: 640px) {
   .list {
     grid-template-columns: 1fr;
   }
@@ -1409,6 +1411,47 @@ input[type='number'] {
 
 .pc-fund-table-portal-header::-webkit-scrollbar {
   display: none; /* Chrome / Safari */
+}
+
+/* PC端表格顶部横向滚动条：当底部滚动条不可见且发生横向溢出时显示 */
+.pc-fund-table-top-scrollbar {
+  flex: 0 0 auto;
+  width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  height: 8px;
+  min-height: 8px;
+  max-height: 8px;
+  line-height: 0;
+  font-size: 0;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border) var(--bg);
+}
+
+.pc-fund-table-top-scrollbar::-webkit-scrollbar {
+  height: 8px;
+}
+
+.pc-fund-table-top-scrollbar::-webkit-scrollbar-track {
+  background: var(--bg);
+  border-radius: 8px;
+}
+
+.pc-fund-table-top-scrollbar::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 8px;
+}
+
+.pc-fund-table-top-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: var(--muted);
+}
+
+.pc-fund-table-top-scrollbar::-webkit-scrollbar-thumb:active {
+  background: var(--primary);
+}
+
+.pc-fund-table-top-scrollbar-inner {
+  height: 1px;
 }
 
 /* 纵向滚动条通用样式（与项目整体规范一致，供根页面、弹窗、列表等使用） */
@@ -2107,7 +2150,7 @@ html::-webkit-scrollbar-thumb:active,
   margin-bottom: 16px;
 }
 
-@media (max-width: 640px), (pointer: coarse) {
+@media (max-width: 640px) {
   .filter-bar {
     position: sticky;
     z-index: 40;
@@ -2147,7 +2190,7 @@ html::-webkit-scrollbar-thumb:active,
 }
 
 /* 禁止移动端输入框自动缩放 */
-@media (max-width: 640px), (pointer: coarse) {
+@media (max-width: 640px) {
   .input.no-zoom {
     font-size: 16px !important;
   }
@@ -2169,9 +2212,11 @@ html::-webkit-scrollbar-thumb:active,
   align-items: center;
 }
 
-.tab:hover {
-  color: var(--primary);
-  background: rgba(34, 211, 238, 0.08);
+@media (min-width: 641px) and (hover: hover) {
+  .tab:hover {
+    color: var(--primary);
+    background: rgba(34, 211, 238, 0.08);
+  }
 }
 
 .tab.active {
@@ -2180,8 +2225,9 @@ html::-webkit-scrollbar-thumb:active,
   box-shadow: none;
 }
 
-@media (hover: none) {
-  .tab:hover {
+@media (hover: none), (max-width: 640px) {
+  .tab:hover,
+  [data-theme='light'] .tab:hover {
     color: var(--muted);
     background: transparent;
   }
@@ -2190,6 +2236,11 @@ html::-webkit-scrollbar-thumb:active,
     background: rgba(34, 211, 238, 0.15);
     color: var(--primary);
     box-shadow: none;
+  }
+  [data-theme='light'] .tab.active,
+  [data-theme='light'] .tab.active:hover {
+    background: rgba(8, 145, 178, 0.15);
+    color: var(--primary);
   }
 }
 
@@ -2360,7 +2411,7 @@ html::-webkit-scrollbar-thumb:active,
   opacity: var(--my-earnings-illu-opacity);
 }
 
-@media (max-width: 640px), (pointer: coarse) {
+@media (max-width: 640px) {
   .my-earnings-rank-card {
     min-height: 190px;
   }
@@ -2728,7 +2779,7 @@ html::-webkit-scrollbar-thumb:active,
 }
 
 /* 移动端：首页底部留白（悬浮式底栏 + 安全区） */
-@media (max-width: 640px), (pointer: coarse) {
+@media (max-width: 640px) {
   .content-with-mobile-tabbar {
     padding-bottom: calc(78px + env(safe-area-inset-bottom, 0px));
   }
@@ -3042,7 +3093,7 @@ html::-webkit-scrollbar-thumb:active,
 
 /* 指数个性化设置侧弹框：加宽以一行展示 5 个指数卡片 */
 .pc-market-setting-drawer.pc-table-setting-drawer {
-  width: 560px;
+  width: 840px;
 }
 
 .pc-table-setting-header {
@@ -4111,10 +4162,23 @@ html::-webkit-scrollbar-thumb:active,
   position: relative;
   flex: 1;
   min-width: 0;
-  overflow: hidden;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scroll-behavior: smooth;
+  scrollbar-width: none; /* Firefox */
+  cursor: grab;
+  user-select: none;
   /* 动态遮罩，通过 data-mask-* 属性控制 */
   mask-image: none;
   -webkit-mask-image: none;
+}
+
+.tabs-scroll-area:active {
+  cursor: grabbing;
+}
+
+.tabs-scroll-area::-webkit-scrollbar {
+  display: none; /* Chrome/Safari */
 }
 
 .tabs-scroll-area[data-mask-left='true'][data-mask-right='true'] {
@@ -4133,15 +4197,11 @@ html::-webkit-scrollbar-thumb:active,
 }
 
 .tabs {
-  display: flex;
-  overflow-x: auto;
+  display: inline-flex;
   white-space: nowrap;
   gap: 4px;
-  padding: 4px 0; /* 移除左右内边距，由 mask 和 scroll 行为控制 */
-  scroll-behavior: smooth;
-  scrollbar-width: none; /* Firefox */
-  cursor: grab;
-  user-select: none;
+  padding: 4px 0;
+  width: max-content;
 }
 
 .tabs::after {
@@ -4149,12 +4209,51 @@ html::-webkit-scrollbar-thumb:active,
   flex: 0 0 16px; /* 末尾留一点空隙，避免贴边 */
 }
 
-.tabs:active {
-  cursor: grabbing;
+/* 选项卡左右滚动按钮（PC端） */
+.tabs-scroll-btn {
+  position: absolute;
+  top: 50%;
+  /* transform is handled by framer-motion to prevent conflict */
+  z-index: 10;
+  width: 28px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--background) 75%, transparent);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--border);
+  color: var(--muted-foreground);
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  box-shadow:
+    0 4px 12px rgba(0, 0, 0, 0.08),
+    0 1px 3px rgba(0, 0, 0, 0.05);
+  transition:
+    background 0.2s ease,
+    border-color 0.2s ease,
+    color 0.2s ease,
+    box-shadow 0.2s ease;
 }
 
-.tabs::-webkit-scrollbar {
-  display: none; /* Chrome/Safari */
+.tabs-scroll-btn:hover {
+  background: var(--background);
+  color: var(--foreground);
+  border-color: var(--primary);
+  box-shadow:
+    0 6px 16px rgba(0, 0, 0, 0.12),
+    0 2px 4px rgba(0, 0, 0, 0.08);
+}
+
+.tabs-scroll-btn.left {
+  left: 0px;
+}
+
+.tabs-scroll-btn.right {
+  right: 0px;
 }
 
 /* 管理分组弹窗列表 */
@@ -4480,7 +4579,7 @@ html::-webkit-scrollbar-thumb:active,
 }
 
 /* ========== 移动端响应式 ========== */
-@media (max-width: 640px), (pointer: coarse) {
+@media (max-width: 640px) {
   .user-menu-header {
     padding: 16px 8px;
   }
@@ -4834,7 +4933,7 @@ html::-webkit-scrollbar-thumb:active,
   color: inherit;
 }
 
-@media (max-width: 640px), (pointer: coarse) {
+@media (max-width: 640px) {
   .pc-side-nav-container {
     display: none;
   }
@@ -5162,7 +5261,7 @@ html::-webkit-scrollbar-thumb:active,
   display: none !important;
 }
 
-@media (max-width: 640px), (pointer: coarse) {
+@media (max-width: 640px) {
   .trend-tooltip-desktop {
     display: none !important;
   }
@@ -5194,5 +5293,17 @@ html::-webkit-scrollbar-thumb:active,
 
   .trend-tooltip-mobile .tooltip-divider {
     display: none !important;
+  }
+}
+
+@media (min-width: 641px) {
+  .trend-tooltip-desktop {
+    background: linear-gradient(180deg, rgba(15, 23, 42, 0.85), rgba(15, 23, 42, 0.75)) !important;
+    backdrop-filter: blur(8px) !important;
+  }
+
+  [data-theme='light'] .trend-tooltip-desktop {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.4), rgba(255, 255, 255, 0.2)) !important;
+    backdrop-filter: blur(2px) !important;
   }
 }

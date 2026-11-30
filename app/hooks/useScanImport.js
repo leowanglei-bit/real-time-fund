@@ -1,10 +1,9 @@
 import { isArray, isFunction } from 'lodash';
 import { useState, useRef } from 'react';
-import { toast as sonnerToast } from 'sonner';
 import { parseFundTextWithLLM, fetchFundData, searchFunds, fetchFundsBestSources } from '../api/fund';
 import { recordValuation } from '../lib/valuationTimeseries';
 import { useFundFuzzyMatcher } from './useFundFuzzyMatcher';
-import { useStorageStore, useUserStore, useModalStore } from '../stores';
+import { useStorageStore, useModalStore } from '../stores';
 import { supabase, isSupabaseConfigured } from '../lib/supabase';
 
 /**
@@ -26,7 +25,6 @@ export function useScanImport({
   setFundTagRecords
 }) {
   const setSuccessModal = (state) => useModalStore.setState({ successModal: state });
-  const user = useUserStore((s) => s.user);
   const funds = useStorageStore((s) => s.funds);
   const favorites = useStorageStore((s) => s.favorites);
   const groups = useStorageStore((s) => s.groups);
@@ -55,11 +53,26 @@ export function useScanImport({
     useModalStore.setState({
       isScanImporting: isFunction(v) ? v(useModalStore.getState().isScanImporting) : v
     });
-  const [scannedFunds, setScannedFunds] = useState([]);
-  const [selectedScannedCodes, setSelectedScannedCodes] = useState(new Set());
-  const [scanImportProgress, setScanImportProgress] = useState({ current: 0, total: 0, success: 0, failed: 0 });
-  const [scanProgress, setScanProgress] = useState({ stage: 'ocr', current: 0, total: 0 });
-  const [isOcrScan, setIsOcrScan] = useState(false);
+  const scannedFunds = useModalStore((s) => s.scannedFunds);
+  const selectedScannedCodes = useModalStore((s) => s.selectedScannedCodes);
+  const scanImportProgress = useModalStore((s) => s.scanImportProgress);
+  const scanProgress = useModalStore((s) => s.scanProgress);
+  const isOcrScan = useModalStore((s) => s.isOcrScan);
+
+  const setScannedFunds = (v) =>
+    useModalStore.setState({ scannedFunds: isFunction(v) ? v(useModalStore.getState().scannedFunds) : v });
+  const setSelectedScannedCodes = (v) =>
+    useModalStore.setState({
+      selectedScannedCodes: isFunction(v) ? v(useModalStore.getState().selectedScannedCodes) : v
+    });
+  const setScanImportProgress = (v) =>
+    useModalStore.setState({
+      scanImportProgress: isFunction(v) ? v(useModalStore.getState().scanImportProgress) : v
+    });
+  const setScanProgress = (v) =>
+    useModalStore.setState({ scanProgress: isFunction(v) ? v(useModalStore.getState().scanProgress) : v });
+  const setIsOcrScan = (v) =>
+    useModalStore.setState({ isOcrScan: isFunction(v) ? v(useModalStore.getState().isOcrScan) : v });
   const [lastOcrTexts, setLastOcrTexts] = useState([]);
 
   const abortScanRef = useRef(false);
@@ -69,10 +82,7 @@ export function useScanImport({
   const { resolveFundCodeByFuzzy } = useFundFuzzyMatcher();
 
   const handleScanClick = () => {
-    if (!user?.id) {
-      sonnerToast.error('该功能需登录后使用');
-      return;
-    }
+    // 本地部署放开：扫描导入为纯本地 OCR 流程，不再要求登录
     setScanModalOpen(true);
   };
 
@@ -212,7 +222,13 @@ export function useScanImport({
     if (abortScanRef.current) return;
 
     setScannedFunds(results);
-    setSelectedScannedCodes(new Set(results.filter((r) => r.status === 'ok').map((r) => r.code)));
+    setSelectedScannedCodes(
+      new Set(
+        results
+          .filter((r) => r.status === 'ok' || (r.status === 'added' && (r.holdAmounts !== '' || r.holdGains !== '')))
+          .map((r) => r.code)
+      )
+    );
     setIsOcrScan(true);
     setScanConfirmModalOpen(true);
   };
@@ -356,7 +372,12 @@ export function useScanImport({
     });
   };
 
-  const confirmScanImport = async (targetGroupId = 'all', expandAfterAdd = true, autoDataSource = true) => {
+  const confirmScanImport = async (
+    targetGroupId = 'all',
+    expandAfterAdd = true,
+    autoDataSource = true,
+    autoImportTags = true
+  ) => {
     const parseAmount = (val) => {
       if (!val && val !== 0) return null;
       const num = parseFloat(String(val).replace(/,/g, ''));
@@ -459,7 +480,7 @@ export function useScanImport({
         if (Object.keys(nextSeries).length > 0) setValuationSeries((prev) => ({ ...prev, ...nextSeries }));
 
         // 自动查询并添加推荐标签
-        if (isSupabaseConfigured) {
+        if (isSupabaseConfigured && autoImportTags) {
           try {
             const currentTags = useStorageStore.getState().getItem('tags', []);
             let tagsModified = false;
@@ -469,10 +490,13 @@ export function useScanImport({
               try {
                 const { data, error } = await supabase.rpc('get_fund_recommended_tags', { p_fund_code: code });
                 if (!error && isArray(data) && data.length > 0) {
-                  data.forEach((row) => {
+                  let tagsAddedForThisFund = 0;
+                  for (const row of data) {
+                    if (tagsAddedForThisFund >= 2) break;
+
                     const topicStr = String(row?.topic ?? '').trim();
                     const sectorIdStr = String(row?.sector_id ?? '').trim();
-                    if (!topicStr || !sectorIdStr) return;
+                    if (!topicStr || !sectorIdStr) continue;
 
                     const topics = topicStr
                       .split(';')
@@ -484,9 +508,13 @@ export function useScanImport({
                       .filter(Boolean);
 
                     for (let i = 0; i < topics.length; i++) {
+                      if (tagsAddedForThisFund >= 2) break;
+
                       const topic = topics[i];
                       const sectorId = sectorIds[i];
                       if (!topic || !sectorId) continue;
+
+                      tagsAddedForThisFund++;
 
                       const targetId = `default_${sectorId}`;
                       const existingInPool = currentTags.find((t) => String(t.id).trim() === targetId);
@@ -513,7 +541,7 @@ export function useScanImport({
                         tagsModified = true;
                       }
                     }
-                  });
+                  }
                 }
               } catch (e) {
                 console.error('fetch recommended tags error:', e);
