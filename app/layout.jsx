@@ -37,10 +37,11 @@ export default function RootLayout({ children }) {
           }}
         />
         {/* 嵌入模式：被 iframe 内嵌（如 stock-dashboard 的「场外」）或带 ?embed=1 时，
-            在首帧前打标，品牌与页脚交给外层外壳，避免双重标题栏闪烁 */}
+            在首帧前打标，品牌与页脚交给外层外壳，避免双重标题栏闪烁；
+            ?theme=light|dark 由外壳传入，内嵌页跟随外壳主题，不各存各的 */}
         <script
           dangerouslySetInnerHTML={{
-            __html: `(function(){try{var q=new URLSearchParams(location.search).get("embed");var emb=(q==="1"||q==="true");if(!emb){try{emb=window.self!==window.top;}catch(e){emb=true;}}if(emb)document.documentElement.setAttribute("data-embed","1");}catch(e){}})();`
+            __html: `(function(){try{var p=new URLSearchParams(location.search);var q=p.get("embed");var emb=(q==="1"||q==="true");if(!emb){try{emb=window.self!==window.top;}catch(e){emb=true;}}if(!emb)return;document.documentElement.setAttribute("data-embed","1");var t=p.get("theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t);}catch(e){}})();`
           }}
         />
       </head>
