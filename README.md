@@ -7,6 +7,30 @@
   1. [https://jigubao.app/](https://jigubao.app/) （推荐，加速国内访问）
   2. [https://hzm0321.github.io/real-time-fund/](https://hzm0321.github.io/real-time-fund/)
 
+---
+
+> **本仓库是个人 fork**（`leowanglei-bit/real-time-fund`，上游 [`hzm0321/real-time-fund`](https://github.com/hzm0321/real-time-fund)）。
+> 我方部署：<https://leowanglei-bit.github.io/real-time-fund/> ｜ 同时被 stock-dashboard 的「场外」页（<https://leowanglei-bit.github.io/stock-dashboard/funds/>）以同源 iframe 内嵌。
+
+### 与上游的差异（本地补丁，上游同步时必须重放）
+
+| 差异                | 文件                                            | 作用                                                                                                      |
+| ------------------- | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| 估值兜底            | `app/api/fund.js` → `fetchFundData`（约 18 行） | 天天基金对**主动管理型**基金不下发盘中估值（`GSZ/GSZZL` 恒 `null`）时，自动改用新浪 ds2、ds3；QDII 不兜底 |
+| 子路径部署          | `next.config.js`                                | 读 `NEXT_PUBLIC_BASE_PATH` 设 `basePath`/`assetPrefix`，适配 GitHub Pages `/real-time-fund/`              |
+| 部署权限            | `.github/workflows/nextjs.yml`                  | 补 `pages: write`、`id-token: write`，否则 deploy 报 OIDC 失败                                            |
+| 扫描导入免登录      | `app/hooks/useScanImport.js`                    | 去掉登录前置，截图识别全走本地 OCR                                                                        |
+| 嵌入模式 + 主题跟随 | `app/layout.jsx`、`app/globals.css`             | `?embed=1` 或被 iframe 内嵌时隐藏自身品牌与页脚；`?theme=light\|dark` 跟随宿主主题                        |
+
+嵌入用法：`/real-time-fund/?embed=1&theme=dark`。不传 `embed` 时按 `window.self !== window.top` 自动判定，独立访问行为不变。
+
+### 本项目文档
+
+- [`doc/data-source-map.md`](doc/data-source-map.md) — 13 条取数链路（端点 / 覆盖 / 降级 / 维护方）＋ 6 只基金 × 4 通道实测矩阵 ＋ 外部风险
+- [`doc/upstream-sync.md`](doc/upstream-sync.md) — 上游同步守则：绿 / 黄 / 红三档判据、补丁重放清单、每轮流程、验收清单、台账
+
+---
+
 ## 📸 界面预览
 
 ### PC 端界面
