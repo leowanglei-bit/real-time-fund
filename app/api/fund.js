@@ -1442,7 +1442,26 @@ export const fetchFundData = async (c, overrideDataSource) => {
   const lsjzPromise = fetchNavMetricsFromTrendFallback(code);
 
   // 2. 发起估值请求
-  const gzPromise = fetchFundValuationBySource(code, dataSource);
+  // 天天基金自 2026 年起对主动管理型基金不再下发盘中估值（GSZ/GSZZL 恒为 null），
+  // 这类基金自动兜底到新浪估算（ds2 与天天基金口径一致，ds3 为保守口径）。
+  const gzPromise = (async () => {
+    const hasEstimate = (v) => !!v && (v.gsz != null || v.gszzl != null);
+    const primary = await fetchFundValuationBySource(code, dataSource).catch(() => null);
+    if (hasEstimate(primary)) return primary;
+
+    const curDs = normalizeValuationDataSource(dataSource);
+    if (curDs === 4) return primary; // QDII 走 Supabase 估值口径，不做新浪兜底
+
+    for (const ds of [2, 3]) {
+      if (ds === curDs) continue;
+      try {
+        const alt = await fetchFundValuationBySource(code, ds);
+        if (hasEstimate(alt)) return alt;
+      } catch (e) {}
+    }
+    if (primary) return primary;
+    throw new Error('no valuation');
+  })();
 
   // 3. 编排并合并数据
   return new Promise(async (resolve, reject) => {
