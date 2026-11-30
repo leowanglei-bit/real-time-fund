@@ -10,6 +10,13 @@ export default function Announcement() {
   const [isVisible, setIsVisible] = useState(false);
 
   useEffect(() => {
+    // 嵌入模式（被 stock-dashboard「场外」页以 iframe 内嵌）不弹站点公告：
+    // 外层已有自己的更新提示，这里再弹一层等于双层遮罩；也不写 localStorage，
+    // 免得用户下次独立访问时公告反而被「看不见的弹窗」吃掉。
+    try {
+      if (document.documentElement.getAttribute('data-embed') === '1') return;
+    } catch (e) {}
+
     const hasClosed = storageStore.getItem(ANNOUNCEMENT_KEY);
     if (!hasClosed) {
       setIsVisible(true);
